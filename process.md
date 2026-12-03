@@ -1,3 +1,6 @@
+Updated: 3/12/2026
+
+
 # Autonomous Precision Landing — Design & Process
 
 **Status:** draft for team review · **Date:** 2026-12-03

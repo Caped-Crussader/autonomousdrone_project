@@ -317,6 +317,8 @@ We only have indoor logs at ≤ 2.8 m, and the demo is outdoors. Before the cont
 
 ## 10. Simulation (Gazebo + PX4 SITL)
 
+> **Step-by-step build guide:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](docs/superpowers/plans/2026-12-05-simulation-pipeline.md). It covers the exact packages, interfaces, tests, Gazebo setup and scenario runner, and was verified against the local PX4 v1.17 / Gazebo Harmonic install.
+
 ### World and models
 - A pad model that matches §2: beacon markers plus a 1 × 1 m collision plate.
 - `kipa_landing` world: PX4 default plus the pad at a known offset, with GPS origin at the GEC Goa home (15.42734419, 73.9815321, 121 m).
@@ -409,6 +411,10 @@ Gate to hardware: 20 runs per row, all pass.
 6. **Full static landings** → **M-Demo**.
 7. **Moving pad**, walking speed first (a cart pushed by hand), then the motorized platform or vehicle at increasing speed → **M-Final**.
 
+**Pass criteria (agreed 2026-12-05):**
+- **M-Demo:** 10 consecutive autonomous outdoor landings, each within 10 cm of the pad centre (tape-measured at the drone centre), in wind under about 5 m/s.
+- **M-Final:** the same at the highest pad speed reached, with every landing fully on the pad.
+
 ---
 
 ## 13. Timeline (approximate)
@@ -420,6 +426,13 @@ Gate to hardware: 20 runs per row, all pass.
 | **mid Jan – early Feb** | Pi deployment, PX4 parameters, ladder steps 1–6. **M-Demo: static landing.** |
 | **Feb – early Mar** | Moving-pad estimator tuning. Moving-pad world, S6. Switch the wrapper to B if the spike passed. Ladder step 7 at walking speed. |
 | **Mar – early Apr** | Increase pad speed, hardening, rehearsals. **M-Final.** |
+
+**Team and hardware status (2026-12-05):**
+- **Team:** 5 members with similar skills.
+- **Sensor:** the Kipa and beacons have run against a PC; the indoor `.bin` log came from that setup.
+- **Pi 5:** set up, but not yet connected to the sensor or the flight controller.
+- **Drone:** still being built.
+- **Moving pad:** a trolley on wheels, pushed by hand (not motorized).
 
 **Suggested workstreams for parallel work:**
 1. Sensor and hardware: driver, Pi, outdoor logs.

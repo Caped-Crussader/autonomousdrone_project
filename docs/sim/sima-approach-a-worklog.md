@@ -129,3 +129,61 @@ $ ros2 interface list | grep falcon_interfaces
 
 (If you pipe `ros2 interface show` into `head`, Python prints a `BrokenPipeError`
 traceback. That is harmless: `head` closed the pipe early.)
+
+---
+
+## Task 3 — `landing_core`: types, frames, time buffer
+
+**Files:** `ros2_ws/src/landing_core/{package.xml,CMakeLists.txt}`,
+`include/landing_core/{types,frames,time_buffer}.hpp`, `src/frames.cpp`,
+`test/{test_frames,test_time_buffer}.cpp`.
+
+**Package shape.**
+- `landing_core` is a shared library with **no ROS dependency**. `ament_cmake` is only the build tool, and the library links only Eigen.
+- It is exported as the CMake target `landing_core::landing_core` (`ament_export_targets`), so `kipa_sim`'s round-trip test (Task 7) can `find_package(landing_core)` and link it. I checked that `install/landing_core/share/landing_core/cmake/landing_coreTargetsExport.cmake` defines that target.
+- Builds use `-Wall -Wextra -Wpedantic`, and the build has no warnings.
+
+**The maths** (process.md §5), as implemented in `src/frames.cpp`:
+
+| Function | Formula |
+|---|---|
+| `padInSensor` | `p_S = −R_MSᵀ p_MS` |
+| `padRelNed` | `r_N = R_NB (R_BS p_S + t_BS)` (pad centre minus body origin) |
+| `covPosNed` | `R_NM diag(var_pos) R_NMᵀ + floor² I`, with `R_NM = R_NB R_BS R_MSᵀ`, symmetrised |
+| `padHeadingNed` | `R_NM e_z` (pad "front" in NED) |
+| `bearingRayNed` | `normalize(R_NB R_BS (tan xa, 1, tan za))` |
+| `padRelFromBearing` | `ray · h / ray.z`; `nullopt` if `ray.z < 0.1` |
+| `sensorHeightAbovePad` | `r_N.z − (R_NB t_BS).z` |
+
+All quaternions are normalised before use, because PX4's `q` is not always exactly unit.
+
+**`TimeBuffer<T>`** (header-only). Rules that the plan left implicit, which I chose:
+- `push` expects stamps in time order. An older stamp is dropped; an equal stamp replaces the newest value.
+- Eviction drops samples older than `newest − span`.
+- `at(t)` returns `nullopt` when the buffer is empty or `t` < oldest. It interpolates between samples (lerp for vectors and doubles, slerp for quaternions). In `(newest, newest + 0.02]` it returns the newest value, so there is **no extrapolation**. Beyond that it returns `nullopt`.
+- Extras for the wrapper: `latestTime()`, `size()`, `clear()`.
+
+**Tests (TDD).** I wrote the tests and header declarations first, with `frames.cpp` empty. The RED build failed at link time, with an undefined reference for every function under test (`padRelNed` ×6, `TimeBuffer<Vector3d>::at` ×8, …). That is the right failure: the behaviour is missing, not a typo.
+
+The plan's tests, all implemented as specified:
+- `Frames.HoverOverPadLevel`, `NorthOffsetSignTest`, `EastOffsetSignTest`, `YawInvariantHeading`, `RollCompensation`, `BearingStraightDown`, `BearingHorizontalRejected`;
+- `TimeBuffer.LinearInterp`, `Slerp`, `OutOfRange`, `Evicts`.
+
+Extra tests I added, and why:
+- `Frames.VendorMountMatrix` pins `R_BS`.
+- `Frames.CovarianceRotatesAndFloors`: the covariance rotation had no test in the plan, and an axis swap there would silently mis-weight the Kalman filter.
+- `Frames.BearingRayIsUnitAndSigned`: +x_angle must point east at yaw 0.
+- `YawInvariantHeading` also checks process.md §5's second sign check: the pad direction in **B** rotates by −30° when the drone yaws +30°.
+- `RollCompensation` adds a 40° yaw on top of the 10° roll.
+- `TimeBuffer.LatestAndEmpty`, and `OutOfRange` also checks `at(1.03)` → `nullopt`.
+
+`HoverOverPadLevel` also asserts the plan's convention itself: level at yaw 0, `R_MN·R_NB·R_BS` is exactly `I`.
+
+**GREEN:**
+
+```text
+$ colcon build --packages-select landing_core && colcon test --packages-select landing_core && colcon test-result --verbose
+Summary: 17 tests, 0 errors, 0 failures, 0 skipped
+$ ./build/landing_core/test_frames | tail -1        →  [  PASSED  ] 10 tests.
+$ ./build/landing_core/test_time_buffer | tail -1   →  [  PASSED  ] 5 tests.
+```

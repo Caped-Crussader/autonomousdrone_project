@@ -219,7 +219,7 @@ order: staleness → variance → freeze → settling → innovation. The first 
 - **4 extras:** `AcceptsWhenEstimatorNotInitialised`, `SettlingCountsOnlySamplesPassingEarlierChecks`, `InnovationRunBrokenByAccept`, `ResetClearsState`.
 - **Also:** `RejectsStale` checks the other side of the boundary (0.029 s → Accept). `DriftReinit` checks that the counter resets after a reinit.
 
-**GREEN:** `./build/landing_core/test_gate` → `[  PASSED  ] 12 tests.` No compiler warnings.
+**GREEN:** `./build/landing_core/test_gate` → `[  PASSED  ] 12 tests.` ~~No compiler warnings.~~ **Correction (final review):** that claim was wrong. `test_gate.cpp` had a dangling-`else` warning that showed only in the RED build, whose output I had filtered for link errors. It is fixed, and a clean rebuild now has 0 warnings.
 
 ---
 
@@ -290,14 +290,14 @@ transitions exactly as listed in the plan (process.md §8 diagram). Commands are
 3. **No re-engage right after EXIT.** PX4 needs a few cycles to leave Offboard after the Hold command. Engagement is level-triggered (`armed && offboard_active`), so the FSM would otherwise go IDLE→SEARCH straight away and loop. After `SetModeHold`, the FSM waits until it has seen Offboard (or arming) drop before it re-engages. This matches process.md §8, which treats engagement as an *event*. Test: `ExitEmitsHoldOnceThenIdleAndDoesNotReengage`. *Cost if wrong:* if PX4 refused the Hold command, the operator must toggle the mode to re-engage.
 4. **EXIT does not send `SetModeHold` if Offboard is already gone.** If the pilot or a failsafe has already moved PX4 to another mode, commanding Hold would override their choice, so it just goes to IDLE. Test: `ExitSkipsModeCommandIfPilotAlreadyLeftOffboard`.
 5. **COMMIT also drops to IDLE on disarm or Offboard loss.** That is the plan's "COMMIT keeps going only while armed; if Offboard is lost → IDLE as well". Sensor loss does **not** abort COMMIT. Test: `CommitHasNoAbortOnSensorLoss`.
-6. **TOUCHDOWN** emits `Disarm` every step until `!armed`, then goes to IDLE. It does not check the mode, because disarming on the ground is always safe.
+6. ~~**TOUCHDOWN** emits `Disarm` every step until `!armed`, then goes to IDLE. It does not check the mode, because disarming on the ground is always safe.~~ **Reversed by the final review (#4):** TOUCHDOWN now also goes to IDLE on Offboard loss. See "Final review" below.
 7. **TRACK→COMMIT also requires a fresh estimate** (`estimate_valid && age ≤ estimate_fresh_s`). This is stricter than the plan, in line with process.md's "entry conditions are strict". In HOMING/TRACK without a fresh estimate, the command is `HoldPosition`.
 8. **PI details:**
    - The integral is used first, then updated (`∫e += e·dt`, dt clamped to [0, 0.1] s). On the first step after a state change the output is therefore exactly `kp·e`.
    - The integral is clamped per axis to ±`i_limit`.
    - `kp·e + ki·∫e` is clamped by **vector norm** to `vrel_max`, which keeps the direction. The plan's "clamp(…, ±vrel_max)" didn't say per-axis or norm.
    - COMMIT uses `kp·e` with no integral. RECOVER keeps the `v_pad` feed-forward and climbs at 0.5 m/s.
-9. **Not implemented: process.md's "descend only while |v_rel_xy| is small" in TRACK.** The plan's control law has no such condition and no threshold for it. TRACK descent is gated only by the cone, as in the plan. Flag this for tuning in Task 12.
+9. ~~**Not implemented: process.md's "descend only while |v_rel_xy| is small" in TRACK.**~~ **Reversed by the final review (#3):** the spec is binding where the plan is silent, so TRACK now holds altitude while `|v_rel_xy| ≥ track_descent_vrel_max_m_s` (0.3 m/s).
 
 **Tests: 31, all passing.**
 - **The plan's 10 pinned behaviours:** `EngageOnlyWhenArmedAndOffboard`, `ModeLossResetsToIdle`, `NoDescentWhenUntrusted`, `ConeGateHoldsAltitude`, `TrackFloorAtCommitHeight`, `CommitEntry`, `HomingFloorTimeout`, `RecoverTimeout`, `MovingPadFeedForward`, `TouchdownDisarms`.
@@ -382,7 +382,7 @@ Also in `sensor_model.hpp`, shared with Task 9:
 2. **"Turn noise off" needs a knob.** Added `pos_bias_scale` (default 1; 0 = no position bias), because `biasSigmaPos` is a fixed function. The reported variance is unchanged by it. *Cost:* none.
 3. **`biasSigmaPos(d) = max(0.007, 0.0125·d)` kept as the plan specifies**, although process.md says "≈ 0.7 cm below 1.2 m". At d = 1 m the model reports 1.25 cm, about 1.8× the measured value. This errs on the *harder* side (Review Focus #1: the fake must not be easier than reality), and it is replaced by outdoor numbers later. *Cost:* the sim is slightly pessimistic at 0.6–1.6 m.
 4. **`visible()` is deterministic** (cone to 65°, range, emission). The random 60–65° fade happens in `step()`, because `visible()` is `const` and the geometry tests need exact answers. The tests keep their geometry out of the fade band.
-5. **InjectFault constants** are duplicated as `kFaultDegrade=1` and `kFaultDropout=2` (pre-flight ruling 1). DEGRADE ignores `duration_s`, and it is ignored unless the model is NORMAL with 6DOF available. DROPOUT always applies.
+5. **InjectFault constants** are duplicated as `kFaultDegrade=1` and `kFaultDropout=2` (pre-flight ruling 1). DEGRADE ignores `duration_s`. **Changed by the final review (#7):** `injectFault()` now returns whether the fault was accepted, instead of silently dropping it.
 6. **The relock jump differs by cause.** After DEGRADE, the jump comes from removing the drift, with no extra offset. After natural loss or DROPOUT, a random-direction offset of 10–35 cm (or `jump_m`) is added on relock and **decays with τ = 0.5 s**. A permanent 10–35 cm error would contradict the sensor's cm-level accuracy. The plan didn't say how long the jump lasts. *Cost if wrong:* the controller sees jumps that heal; the real sensor might hold them longer.
 7. **Spontaneous DEGRADE is off in every test** except `SpontaneousDegradeRate` and `Seeded`, so a seed can never fire a fault in the middle of an unrelated test.
 8. **`beacons.yaml`** is a plain YAML list (`id, x, y, z, mapped, high_power`), loaded with yaml-cpp. `Config.BeaconsYamlMatchesDefaults` keeps it identical to `defaultBeacons()`.
@@ -533,3 +533,106 @@ runtime in the future should `param reset` + `param save` on exit.
 - I also verified that `colcon test-result` really returns 1 when a test fails (fed it a failing JUnit file), so the README's advice is correct.
 
 **Suite after Task 8:** `kipa_sim` 33/33 (28 gtests + asset check, plus result files), `landing_core` 72/72.
+
+---
+
+## Final review of Tasks 1–8 and the fixes
+
+**How it ran.**
+- **Reviewer:** the plugin agent `feature-dev:code-reviewer`, on Opus, read-only. It got the plan's Review Focus verbatim and the whole branch diff (`7942835..f4386cc`), and was told to weigh every ruling above.
+- **Verdict:** "with fixes". No critical issues, 7 important, 7 minor, and 12 items it declined to judge.
+- **Fix process:** I loaded `superpowers:receiving-code-review` and checked each claim against the code before changing anything. Every fix then went through test-first: a test that reproduces the finding, watched fail, then made to pass, then the whole suite.
+
+### Findings and what I did
+
+| # | Finding (verified?) | Action | Test (RED → GREEN) | Commit |
+|---|---|---|---|---|
+| 5 | `start_world.sh` committed **non-executable** (`core.filemode=false`; index `100644`) ✔ | `git update-index --chmod=+x` | index `100644` → `100755` | `e384aa9` |
+| sec | `start_world.sh` used **`${XDG_RUNTIME_DIR:-/tmp}/kipa_worlds`**, a predictable shared path when XDG is unset (security hook) ✔ | use XDG only if it is an existing dir **owned by you**; otherwise a fresh `mktemp -d`, removed on exit | `test_start_world.sh`: 4 fails → pass (fake `gz` as an exported bash function) | `9cd4f41` |
+| 4 | **TOUCHDOWN ignored Offboard loss** and kept sending `Disarm` to a pilot who had taken over ✔ (reverses Task 6 ruling 6) | TOUCHDOWN → IDLE on `!armed \|\| !offboard_active` | `Fsm.ModeLossFromEveryActiveState` (+TOUCHDOWN) | `887b4d9` |
+| 2 | **Descent continued for up to 0.3 s on rejected data.** `sixdof_trusted` lingers for `lost_s` after the last accepted sample, e.g. during a DEGRADE variance ramp: ~0.24 m at 0.8 m/s, against S3's 0.10 m limit ✔ | new `descent_fresh_s` = 0.06 s: HOMING/TRACK descend only while the estimate is that fresh | `Fsm.NoDescentOnStaleEstimateWhileStillTrusted` | `887b4d9` |
+| 3 | **TRACK descended while drifting.** process.md §8 says "and while \|v_rel_xy\| is small" ✔ (reverses Task 6 ruling 9) | new `track_descent_vrel_max_m_s` = 0.3 | `Fsm.TrackHoldsAltitudeWhileDrifting` | `887b4d9` |
+| 7 | **`injectFault()` returned void** and silently dropped faults, so Task 9 couldn't answer `accepted` and a scenario could pass with no fault ✔ | returns `bool`. DEGRADE only while NORMAL with 6DOF; DROPOUT needs `duration_s > 0`; `jump_m ≥ 0`; nothing pending; unknown kinds refused | `FailureSignature.InjectReportsAcceptance` (RED = compile error, void→bool) | `ded9e7e` |
+| 6 | **`env.sh` silently misconfigured under zsh**, your shell. Reproduced: `KIPA_WS=/tmp`, `KIPA_REPO=/`, no ROS, return code 0 ✔ | finds its own path in bash and zsh, sources `setup.bash` or `setup.zsh` to match, refuses `sh` with a message | `ros2_ws/tests/test_env.sh`: 8 fails → pass | `6e7b6c1` |
+| (declined #1) | The reviewer set aside "NaN inputs" as the wrapper's job. I traced it: **the gate accepted a NaN/Inf position as the very first sample** (no estimator yet, so no innovation check), which would initialise the Kalman filter with NaN | the gate rejects any non-finite position or attitude | `Gate.RejectsNonFiniteSample`: 3 Accepts → pass | `7e6b069` |
+| hygiene | 3 compiler warnings in my own test code (dangling `else`; a GCC 13 Eigen false positive). They showed only in RED builds, whose output I had filtered | fixed. A **clean rebuild of both packages now has 0 warnings** | — | `ded9e7e`, `7e6b069` |
+
+**Suites after the fixes:** `landing_core` **75/75**, `kipa_sim` **36/36**, `tests/test_env.sh` OK, and the Task 1 check is still `1`.
+
+### ⚠ Decision needed from you before Task 10 (finding #1, not fixed in code)
+
+**The 5 cm σ gate rejects every 6DOF sample above ~4 m, and the homing floor is 5 m.**
+- HOMING never descends below 5 m, so it can never reach TRACK, and after 10 s it goes to EXIT.
+- Task 10 Step 3 and S2 will EXIT every time, and S5c can't be told apart from a nominal run.
+- Verified:
+
+```text
+d = 4.0 m   reported sigma 0.04987  passes          (sim: biasSigmaPos = 0.0125·d, 2^-16-quantized)
+d = 4.002 m reported sigma 0.05002  REJECTED
+d = 5.0 m   reported sigma 0.06250  REJECTED
+real sensor, worst axis (fact-check C3: 3.1 cm at ~2.1 m) crosses 5 cm at ~3.4 m
+```
+
+This is **not a sim artifact**: the real sensor's numbers imply an even lower cutoff. The
+gate, the model and the FSM each implement their spec or plan value correctly; the *values*
+contradict each other, and the gate is shared with hardware. Options:
+
+- **(a)** Lower the homing floor below the cutoff (e.g. 3.0–3.5 m). Simple, but it means more bearing-only descent.
+- **(b)** Make the σ gate distance-relative, e.g. `max(0.05, k·d)`, while still catching the 15–89 cm failure variances.
+- **(c)** Gate relative to the expected σ at that distance (`biasSigmaPos`-style).
+
+Whichever you pick, record it in `landing.yaml`, process.md and the plan.
+
+### Rulings on what the reviewer declined to judge
+
+These are also in the ledger.
+
+| Item | Ruling |
+|---|---|
+| NaN/Inf in FSM inputs | **Partly a finding.** The gate is fixed (see table). FSM-level input validation stays with the Task 10 wrapper. |
+| COMMIT has no timeout if `landed` never comes | Stands. The spec says "no abort below this point", and mode loss still returns to IDLE. Task 12 should flag a long COMMIT. |
+| The Kalman filter treats a slowly correlated bias as white noise | Stands for Tasks 1–8 (the plan's model, plus the 1 cm floor). Measure the filter's consistency (NEES) on the fake in Task 12. |
+| `env.sh` executed instead of sourced | Stands. It now also refuses unsupported shells. |
+| Two `start_world.sh` runs at once | Stands. Runs are sequential, and two gz servers would also need separate `GZ_PARTITION`s. |
+| Fade-band flicker at 0.20–0.245 m | Stands. That is inside the blind COMMIT band by design. |
+| Independent position and attitude bias | Stands. Task 9's fidelity check is where to measure the correlation. |
+| `TimeBuffer` O(n) lookup | Stands (≤ ~500 samples). |
+| PX4 velocity lag below the floor or commit height | Stands, for Task 12 tuning. **Note:** stopping from 0.8 m/s takes ~0.1 m, so S3's 0.10 m limit may force a lower `track_descent_max`. |
+| `.gitignore` lists `CLAUDE.md` | Your choice, flagged to you. |
+| The worklog has absolute paths | Stands (documentation). |
+| `var_att` units | The reviewer verified rad². No action. |
+
+### Deferred minors
+
+I did not fix these; you decide.
+- `start_world.sh` runs `gz sim` as a child, not via `exec`, so killing the script's PID orphans the gz server.
+- Gate settling counts passes that are not consecutive (process.md says "20 consecutive"), and `reset()` clears post-gap settling.
+- `covPosNed` omits the attitude contribution, `|p_MS|·σ_att`, about 3.5 cm at 5 m.
+- `mahalanobisSq()` on an uninitialised filter returns a real number instead of NaN.
+- The default `DRONE_POSE` z of 0.24 drops the drone ~0.25 m at spawn, because the model origin is 0.24 m below `base_link`. Use ~0.
+- `Estimator.StaticConverges` relies on one seed (67 % of seeds pass).
+- *(Resolved by #7: a DROPOUT with `duration_s ≤ 0` is now refused.)*
+
+### For Tasks 9–14 (from the review, plus my own findings)
+
+1. **Fix the plan before Task 9.**
+   - Plan line 117 and Task 9 line 673 say "`T_W_body = spawn_pose ∘ odom_pose`", and line 679's check says "drone_odom + spawn z". Both assume spawn-relative odometry, which **doubles positions**. The correct form is `T_W_body = T_W_model(odom) · Translation(0, 0, 0.24)`.
+   - Add a unit test for that adapter: RoundTrip starts from `T_W_body`, so it doesn't cover it.
+   - I have **not** edited the plan, because you have uncommitted edits in it and are working from it.
+2. **Task 9 node:**
+   - `static_assert(kipa_sim::kFaultDegrade == InjectFault::Request::DEGRADE)` (and the same for DROPOUT).
+   - Pass `truth.t = t_frame − latency_s`, because `Frame.t` adds the latency back.
+   - Answer `accepted` with `injectFault()`'s result.
+3. **Task 11 `start_px4.sh`:**
+   - Set `NAV_DLL_ACT` at runtime and verify it (the Task 8 finding).
+   - Run against an isolated or reset `parameters.bson`, because runtime `param set` autosaves into `~/Code/PX4-Autopilot`.
+   - Commit the script with `git update-index --chmod=+x`.
+4. **After a 3 s gap, the χ² gate does not catch a relock jump.** With the plan's Q, σ_r grows to ~0.18 m per axis over the gap, so a 0.355 m jump has maha² ≈ 4 < 11.345. The 20-sample settle (53 ms) is then the only defence. Check this explicitly in S3.
+5. **1668 bearings at 380 Hz** will pull the filter toward 1668, which is 0.29 m off the pad centre. Correct for the offset with the pad heading, or decimate the bearings or inflate their covariance.
+6. **Fidelity:** the real log's other two relock episodes (13 cm jumps) may have had no 3 s gap. The fake's DEGRADE always ends in LOST, so check the log and add a "jump without gap" variant if needed.
+
+**Also harmless, but you'll see it:**
+- `colcon build` prints a `colcon-override-check` warning about `landing_core`. That happens because `env.sh` sources `ros2_ws/install/setup.bash`, so colcon sees the workspace's own previous install as an underlay while it rebuilds. It is safe in this setup.
+- Piping `ros2 interface show` into `head` prints a harmless `BrokenPipeError`.
+
+**Process note:** the progress ledger (`.superpowers/sdd/…`) is kept, not deleted, so Tasks 9–14 can resume from it.

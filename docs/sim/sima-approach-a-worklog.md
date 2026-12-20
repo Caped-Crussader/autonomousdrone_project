@@ -643,3 +643,69 @@ I did not fix these; you decide.
 - Piping `ros2 interface show` into `head` prints a harmless `BrokenPipeError`.
 
 **Process note:** the progress ledger (`.superpowers/sdd/…`) is kept, not deleted, so Tasks 9–14 can resume from it.
+
+---
+
+## After the review: plan corrections and the σ-gate analysis
+
+### Plan corrected (`d7527ec`, at your request)
+
+Every place in the plan that relied on the two measured-wrong facts:
+
+- **Odometry is absolute, not spawn-relative.** Fixed in the verified-facts list and in Task 9. Task 9's parameters, world-pose rule and Step 2 check now use `T_W_body = T_W_model(odom) · Translation(0, 0, 0.24)` (new parameter `base_link_in_model`, instead of `drone_spawn_pose`), and ask for a unit test of that adapter. `drone_spawn_pose` was dropped from `sim.launch.py`'s arguments; it is only needed for `start_world.sh`.
+- **`NAV_DLL_ACT` has to be set at runtime.** Fixed in the params table, the Task 8 Step 3 command, Task 10 Step 3, Task 11 `start_px4.sh` and Task 12 `px4_params`. `start_px4.sh` sets the param after boot and verifies it, and resets and saves on exit. It must also be committed executable.
+
+The plan's interfaces are also synced with the code the final review changed:
+- the gate's non-finite check;
+- `FsmConfig.descent_fresh_s` and `track_descent_vrel_max_m_s`;
+- TOUCHDOWN leaving on mode loss;
+- COMMIT entry requiring freshness;
+- `injectFault()` returning `bool`;
+- `pos_bias_scale`;
+- the smooth bias with second-difference jitter;
+- and Task 8 Step 2's expectation of 4 lines.
+
+All 23 edits were made with exact-match replacements. I staged only my changes, so your line-4 edit is still unstaged.
+
+### σ gate vs homing floor: what the real log says
+
+Source: `Raw/raw_csv/pose_6dof.csv`, 35 606 poses, sensor-to-pad distance d = 0.67–2.81 m. "Healthy" means more than 1 s from any of the log's 3 failure episodes.
+
+| d band | healthy worst-axis σ, median | p99 |
+|---|---|---|
+| 0.6–1.0 m | 0.8 cm | 0.9 cm |
+| 1.0–1.4 m | 1.0 cm | 1.6 cm |
+| 1.4–1.8 m | 1.7 cm | 2.1 cm |
+| 1.8–2.2 m | 3.0 cm | 7.8 cm |
+| 2.2–2.6 m | 3.3 cm | 6.8 cm |
+
+The failures are 3 episodes, all at d = 1.94–2.78 m, with peak σ of 15, 66 and 89 cm.
+
+| Gate rule | Healthy samples rejected | Failure samples rejected | Threshold at the 5 m floor |
+|---|---|---|---|
+| fixed 5 cm (current) | **6.2 %** | 100 % | 5 cm |
+| max(5 cm, 2.5 cm/m · d) | 5.3 % | 100 % | 12.5 cm |
+| **max(5 cm, 3 cm/m · d)** | **2.65 %** | **100 %** | **15 cm** |
+
+What the data shows:
+- **The fixed 5 cm gate is the wrong shape.** It already throws away 6 % of *healthy* samples indoors at ≤ 2.6 m, because healthy σ grows with distance.
+- **A distance-scaled gate catches every real failure and rejects fewer good samples.** Below 1.7 m it is identical to today's rule, so the precision near the ground (commit at 0.35 m, σ ≈ 0.8 cm) is unchanged.
+- **The log stops at 2.8 m.** Extrapolating the healthy median to 5 m gives 6.8 cm with a linear fit, but **16.9 cm** with a quadratic fit, which fits better (rms 0.25 vs 0.42 cm). If the quadratic is right, the real sensor at 5 m overlaps the failure range, and no σ threshold can separate them there.
+- **The sim may be easier than reality at range.** Its `biasSigmaPos` is linear (1.25 cm/m) and isotropic, while the real worst axis grows faster and is anisotropic. That is Review Focus #1.
+
+**Recommendation:**
+1. Make the variance gate distance-scaled: reject if √max(var) > max(`sigma_pos_max_m`, `sigma_pos_rel_per_m` · |p_MS|).
+   - Start at `sigma_pos_rel_per_m` = **0.03**, roughly the p99 of healthy σ/d in the log.
+   - In `GateConfig` the default is 0 (today's behaviour); the sim's `landing.yaml` sets 0.03.
+   - Keep the homing floor at 5 m for now.
+2. Have the §9 outdoor height sweep record per-axis σ at 3–8 m. From it, set three things:
+   - the gate's rate;
+   - the homing floor: the lowest height where ≥ 99 % of healthy samples pass;
+   - the sim's `biasSigmaPos` (per axis, and quadratic if the data says so).
+3. Until then, keep scenario S5c (no 6DOF above the floor). It proves the FSM exits safely if reality turns out worse.
+4. Process.md §6 is a "decided" section, and the gate is shared with hardware, so get the team's sign-off before this reaches `main`.
+
+Why not the other options:
+- **Lowering the floor** would need ~2–2.5 m to have reliable 6DOF with a fixed 5 cm gate. That means bearing-only descent nearly to the ground (bearing σ = 0.05·h + 0.3 m), and losing the 6DOF pad-velocity estimate that the moving pad needs.
+- **Gating against `biasSigmaPos`** would tie a hardware gate to the *sim's* noise model. Option 1 is the same idea, with a parameter fitted to real data.
+- **Longer term:** a detector that compares each σ with its own recent baseline, flagging a jump of 2–3× within ~0.1 s, would catch the inflation onset at any distance. Revisit it with the outdoor data.

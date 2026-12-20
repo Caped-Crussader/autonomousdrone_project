@@ -1,6 +1,7 @@
 # Simulation Pipeline (Gazebo + PX4 SITL + ROS 2) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> Go through the plugins installed: "/home/vaibhav/Code/autonomousdrone_project/.claude/settings.json" and utiliza them accordingly.
 
 **Goal:** A closed-loop simulation in which a simulated Kipa sensor, behaving like the real one (including its failure modes), drives a ROS 2 landing controller. The controller lands a PX4 SITL x500 on a static pad in Gazebo, and later on a moving pad, with automated pass/fail scenarios.
 

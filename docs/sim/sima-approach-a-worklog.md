@@ -273,3 +273,59 @@ order: staleness → variance → freeze → settling → innovation. The first 
 - `MahalanobisRejectsJump` checks that the un-jumped truth is *inside* the gate.
 
 **Final:** 9/9 pass. Note that the unoptimised build took ~15 s for the Monte-Carlo tests, so always build with `-DCMAKE_BUILD_TYPE=RelWithDebInfo`, as the README says.
+
+---
+
+## Task 6 — `landing_core`: landing state machine and control law
+
+**Files:** `include/landing_core/fsm.hpp`, `src/fsm.cpp`, `test/test_fsm.cpp`; `CMakeLists.txt`.
+
+**States:** `IDLE → SEARCH → HOMING/TRACK → COMMIT → TOUCHDOWN`, plus `RECOVER` and `EXIT`, with
+transitions exactly as listed in the plan (process.md §8 diagram). Commands are
+`HoldPosition`, `Velocity` (NED, +z down), `SetModeHold` or `Disarm`.
+
+**Rulings: decisions the plan did not settle.**
+1. **Evaluation order inside `step()`:** first the transitions out of the current state, then the command for the *resulting* state. That is what makes `NoDescentWhenUntrusted` work: the very step that leaves TRACK for RECOVER already commands a climb. *Cost if wrong:* none found. Every plan test is consistent with this order.
+2. **EXIT lasts one step.** The step that enters EXIT emits `HoldPosition`. The next step emits `SetModeHold` once and moves to IDLE. That is the plan's `HomingFloorTimeout` sequence: "→ EXIT; the next step emits SetModeHold, then IDLE".
+3. **No re-engage right after EXIT.** PX4 needs a few cycles to leave Offboard after the Hold command. Engagement is level-triggered (`armed && offboard_active`), so the FSM would otherwise go IDLE→SEARCH straight away and loop. After `SetModeHold`, the FSM waits until it has seen Offboard (or arming) drop before it re-engages. This matches process.md §8, which treats engagement as an *event*. Test: `ExitEmitsHoldOnceThenIdleAndDoesNotReengage`. *Cost if wrong:* if PX4 refused the Hold command, the operator must toggle the mode to re-engage.
+4. **EXIT does not send `SetModeHold` if Offboard is already gone.** If the pilot or a failsafe has already moved PX4 to another mode, commanding Hold would override their choice, so it just goes to IDLE. Test: `ExitSkipsModeCommandIfPilotAlreadyLeftOffboard`.
+5. **COMMIT also drops to IDLE on disarm or Offboard loss.** That is the plan's "COMMIT keeps going only while armed; if Offboard is lost → IDLE as well". Sensor loss does **not** abort COMMIT. Test: `CommitHasNoAbortOnSensorLoss`.
+6. **TOUCHDOWN** emits `Disarm` every step until `!armed`, then goes to IDLE. It does not check the mode, because disarming on the ground is always safe.
+7. **TRACK→COMMIT also requires a fresh estimate** (`estimate_valid && age ≤ estimate_fresh_s`). This is stricter than the plan, in line with process.md's "entry conditions are strict". In HOMING/TRACK without a fresh estimate, the command is `HoldPosition`.
+8. **PI details:**
+   - The integral is used first, then updated (`∫e += e·dt`, dt clamped to [0, 0.1] s). On the first step after a state change the output is therefore exactly `kp·e`.
+   - The integral is clamped per axis to ±`i_limit`.
+   - `kp·e + ki·∫e` is clamped by **vector norm** to `vrel_max`, which keeps the direction. The plan's "clamp(…, ±vrel_max)" didn't say per-axis or norm.
+   - COMMIT uses `kp·e` with no integral. RECOVER keeps the `v_pad` feed-forward and climbs at 0.5 m/s.
+9. **Not implemented: process.md's "descend only while |v_rel_xy| is small" in TRACK.** The plan's control law has no such condition and no threshold for it. TRACK descent is gated only by the cone, as in the plan. Flag this for tuning in Task 12.
+
+**Tests: 31, all passing.**
+- **The plan's 10 pinned behaviours:** `EngageOnlyWhenArmedAndOffboard`, `ModeLossResetsToIdle`, `NoDescentWhenUntrusted`, `ConeGateHoldsAltitude`, `TrackFloorAtCommitHeight`, `CommitEntry`, `HomingFloorTimeout`, `RecoverTimeout`, `MovingPadFeedForward`, `TouchdownDisarms`.
+- **One test per transition:**
+  - SEARCH→TRACK, SEARCH→HOMING, SEARCH→EXIT (timeout);
+  - HOMING→TRACK, HOMING→RECOVER (bearing lost 0.5 s), HOMING→EXIT;
+  - TRACK→HOMING, TRACK→RECOVER, TRACK→COMMIT;
+  - COMMIT→TOUCHDOWN;
+  - RECOVER→TRACK, RECOVER→HOMING, RECOVER→EXIT;
+  - EXIT→IDLE;
+  - mode loss and disarm from each of SEARCH, HOMING, TRACK, RECOVER and COMMIT (`ModeLossFromEveryActiveState`, 10 cases).
+- **Control-law tests:**
+  - `HomingDescendsInsideConeAboveFloor`: v_z of 1.0 and 0.35, with 0 at the floor and 0 outside the cone;
+  - `TrackDescentProfile`: 0.8, 0.325, and the 0.1 minimum;
+  - `NoCommitWhenRelativeVelocityHigh`;
+  - `HorizontalPiClampedAndIntegralResetOnStateChange`;
+  - `RecoverKeepsPadVelocityFeedForward`;
+  - `TimeInStateAndNames`.
+- I checked the boundary `0.35 + 0.02 == 0.37` in double precision first, because `TrackFloorAtCommitHeight` sits exactly on it. It is exact.
+
+**RED** was a link failure (undefined `LandingFsm::*`). Every test passed on the first
+GREEN run. A test that passes first time proves less, so I **mutation-tested** three
+safety behaviours by breaking the code on purpose and checking that the right test fails:
+
+| Mutation | Caught by |
+|---|---|
+| Remove the re-engage guard after EXIT | `ExitEmitsHoldOnceThenIdleAndDoesNotReengage` |
+| RECOVER descends instead of climbing | `NoDescentWhenUntrusted`, `RecoverKeepsPadVelocityFeedForward` |
+| COMMIT ignores mode loss | `ModeLossFromEveryActiveState` |
+
+The original was restored (byte-identical), and the suite was back to 31/31.

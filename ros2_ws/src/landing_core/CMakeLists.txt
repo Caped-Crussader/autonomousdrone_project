@@ -18,6 +18,7 @@ add_library(landing_core SHARED
   src/frames.cpp
   src/gate.cpp
   src/estimator.cpp
+  src/fsm.cpp
 )
 target_include_directories(landing_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -42,7 +43,7 @@ ament_export_dependencies(eigen3_cmake_module Eigen3)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  foreach(t test_frames test_time_buffer test_gate test_estimator)
+  foreach(t test_frames test_time_buffer test_gate test_estimator test_fsm)
     ament_add_gtest(${t} test/${t}.cpp)
     target_link_libraries(${t} landing_core)
   endforeach()

@@ -709,3 +709,21 @@ Why not the other options:
 - **Lowering the floor** would need ~2–2.5 m to have reliable 6DOF with a fixed 5 cm gate. That means bearing-only descent nearly to the ground (bearing σ = 0.05·h + 0.3 m), and losing the 6DOF pad-velocity estimate that the moving pad needs.
 - **Gating against `biasSigmaPos`** would tie a hardware gate to the *sim's* noise model. Option 1 is the same idea, with a parameter fitted to real data.
 - **Longer term:** a detector that compares each σ with its own recent baseline, flagging a jump of 2–3× within ~0.1 s, would catch the inflation onset at any distance. Revisit it with the outdoor data.
+
+### Gate setting implemented (`8e92ed0`, at your request)
+
+- **What:** `GateConfig.sigma_pos_rel_per_m`. The position-variance limit is now
+  `max(sigma_pos_max_m, sigma_pos_rel_per_m · |p_MS|)`.
+- **Default:** **0**, which keeps exactly the fixed 5 cm limit of process.md §6 and today's behaviour. All 13 existing gate tests still pass unchanged.
+- **The sim's value:** 0.03 is meant to go in `landing.yaml` (Task 10/11); the plan now lists it there.
+- **Tests (RED → GREEN).** For an honest RED I added the field first without using it.
+  - `Gate.DistanceScaledVarianceThreshold`:
+    - the default rejects the fake's healthy 6.25 cm at 5 m;
+    - with 0.03 it accepts that sample and rejects 16 cm at 5 m (limit 15 cm);
+    - near the ground the 5 cm floor still applies (4 cm accepted, 6 cm rejected at 1 m);
+    - a real-size 15 cm failure at 2.8 m is still rejected (limit 8.4 cm).
+    - RED: `Accept` expected, `RejectVariance` returned.
+  - `FakeThroughGate.HomingFloorNeedsScaledGate` (in `test_roundtrip`) sends the fake sensor's poses at the 5 m homing floor through the real gate: **0 % accepted at 0, ≥ 99 % at 0.03.** RED: "actual: 0 vs 0.99".
+- **Suites:** `landing_core` 77/77, `kipa_sim` 37/37, 0 compiler warnings.
+- **Plan synced:** the starting thresholds, Task 4's `GateConfig` and check list, and Task 11's `landing.yaml`.
+- **Not touched:** **process.md §6**. Changing the spec is a team decision, since the gate is shared with hardware.

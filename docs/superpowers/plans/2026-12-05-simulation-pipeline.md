@@ -55,7 +55,7 @@ These apply to every task.
 - 1668: 0.40 m to 21.1 m × `outdoor_scale_1668` (default 0.80 → 16.9 m), emission cone ±65°.
 
 **Starting thresholds** (process.md §6/§8, all in YAML, never hard-coded)
-- Staleness 30 ms; σ_pos ≤ 5 cm; σ_att ≤ 2°; freeze after 3 identical samples; settle 20 samples after a gap > 0.2 s; lost after 0.3 s.
+- Staleness 30 ms; σ_pos ≤ max(5 cm, `sigma_pos_rel_per_m`·d) with d = |p_MS| (sim 0.03; 0 = fixed 5 cm, which rejects every fake pose above ~4 m, below the 5 m homing floor; pending team sign-off and the §9 outdoor sweep); σ_att ≤ 2°; freeze after 3 identical samples; settle 20 samples after a gap > 0.2 s; lost after 0.3 s.
 - χ² 99 % (3 DOF) = 11.345; drift re-init after 20 rejections.
 - Homing floor 5.0 m (10 s timeout). Commit height 0.35 m (sensor above pad). Commit when |e_xy| < 0.04 m and |v_rel_xy| < 0.10 m/s.
 - Descent cone max(0.08, 0.2·h). Search timeout 30 s; bearing lost 0.5 s; recover timeout 3 s, climbing at 0.5 m/s; commit descent 0.35 m/s.
@@ -322,7 +322,7 @@ template<class T> class TimeBuffer { public: explicit TimeBuffer(double span_s);
 **Interfaces:**
 
 ```cpp
-struct GateConfig { double stale_s=0.030, sigma_pos_max_m=0.05, sigma_att_max_deg=2.0;
+struct GateConfig { double stale_s=0.030, sigma_pos_max_m=0.05, sigma_pos_rel_per_m=0.0, sigma_att_max_deg=2.0;
                     int freeze_count=3, settle_count=20; double gap_s=0.2, lost_s=0.3;
                     double chi2_gate=11.345; int drift_reinit_count=20; };
 enum class Verdict { Accept, RejectStale, RejectVariance, RejectFrozen, RejectSettling,
@@ -340,7 +340,7 @@ class MeasurementGate {
 
 The checks run in this order (the first failure wins):
 1. Staleness (`now - s.t > stale_s`).
-2. Variance (√max var_pos > σ_pos_max, or √max var_att > σ_att_max in rad, or any non-finite value in the pose; without that, a NaN first sample would initialise the estimator).
+2. Variance (√max var_pos > max(σ_pos_max, σ_pos_rel·|p_MS|), or √max var_att > σ_att_max in rad, or any non-finite value in the pose; without that, a NaN first sample would initialise the estimator).
 3. Freeze: `freeze_count` consecutive samples with bit-identical `p_MS`. The counter includes the current sample.
 4. Settling: after any gap between consecutive samples > `gap_s`, the next `settle_count` samples that pass checks 1–3 return `RejectSettling`.
 5. Innovation: maha² > chi2 → `RejectInnovation`. After `drift_reinit_count` consecutive `RejectInnovation` (each one passed checks 1–4), the next such sample returns `ReinitEstimator` if `reinit_allowed`, and the counter resets.
@@ -753,7 +753,7 @@ Steps:
 - Create: `ros2_ws/src/landing_bringup/{package.xml,CMakeLists.txt}`, `launch/sim.launch.py`, `config/landing.yaml`, `scripts/start_px4.sh`
 
 **Interfaces:**
-- **`landing.yaml`:** every threshold from Global Constraints under the `landing_offboard_node` and `fake_kipa_node` keys.
+- **`landing.yaml`:** every threshold from Global Constraints under the `landing_offboard_node` and `fake_kipa_node` keys, including the ones added on `sima`: `sigma_pos_rel_per_m: 0.03`, `descent_fresh_s: 0.06`, `track_descent_vrel_max_m_s: 0.3`.
 - **`sim.launch.py` args:** `pad_pose`, `pad_moving`, `csv_dir`, `fault_schedule`. (`drone_spawn_pose` is only for `start_world.sh`: the fake uses absolute odometry.) It starts the bridge, `fake_kipa_node`, `landing_offboard_node` (all `use_sim_time:=true`) and `MicroXRCEAgent udp4 -p 8888` (ExecuteProcess).
 - **`start_px4.sh [--headless]`:**
   - Sources `env.sh` and exports the sim `PX4_PARAM_*` values, `PX4_GZ_MODEL_NAME=x500_0` and the `PX4_HOME_*` values.

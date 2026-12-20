@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  kipa_pad: static 1 x 1 x 0.04 m landing pad with the Kipa beacon layout.
+  pad_link origin = top-surface centre (the pad map frame M origin).
+  Frames: pad +X = x_M, pad +Y = z_M (pad "front", towards 1664/1665/1668), pad -Z = y_M.
+  Beacons (p_link = R_padlink_M * p_M, Q = 19660/65536 = 0.299988):
+    1665 (-Q, +Q) 1678 (-Q, 0) 1672 (-Q, -Q) 1664 (+Q, +Q) 1671 (+Q, 0) 1677 (+Q, -Q)
+    1668 (0, 0.29) at 0.015 m above the surface: unmapped homing LED, drawn larger.
+  Generated from kipa_sim::defaultBeacons() values; keep in sync with config/beacons.yaml.
+-->
+<sdf version="1.9">
+  <model name="kipa_pad">
+    <static>true</static>
+    <link name="pad_link">
+      <collision name="collision">
+        <pose>0 0 -0.02 0 0 0</pose>
+        <geometry><box><size>1.0 1.0 0.04</size></box></geometry>
+      </collision>
+      <visual name="visual">
+        <pose>0 0 -0.02 0 0 0</pose>
+        <geometry><box><size>1.0 1.0 0.04</size></box></geometry>
+        <material>
+          <ambient>0.15 0.15 0.15 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse><specular>0.1 0.1 0.1 1</specular>
+        </material>
+      </visual>
+      <visual name="front_marker">
+        <!-- white stripe along the pad front edge (+Y = z_M), to see the pad heading in the GUI -->
+        <pose>0 0.47 0.001 0 0 0</pose>
+        <geometry><box><size>0.6 0.03 0.002</size></box></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>
+      </visual>
+      <visual name="beacon_1665">
+        <pose>-0.299988 0.299988 0.0025 0 0 0</pose>
+        <geometry><cylinder><radius>0.02</radius><length>0.005</length></cylinder></geometry>
+        <material>
+          <ambient>1 0 0 1</ambient><diffuse>1 0 0 1</diffuse><emissive>1 0 0 1</emissive>
+        </material>
+      </visual>
+      <visual name="beacon_1678">
+        <pose>-0.299988 0.000000 0.0025 0 0 0</pose>
+        <geometry><cylinder><radius>0.02</radius><length>0.005</length></cylinder></geometry>
+        <material>
+          <ambient>1 0 0 1</ambient><diffuse>1 0 0 1</diffuse><emissive>1 0 0 1</emissive>
+        </material>
+      </visual>
+      <visual name="beacon_1672">
+        <pose>-0.299988 -0.299988 0.0025 0 0 0</pose>
+        <geometry><cylinder><radius>0.02</radius><length>0.005</length></cylinder></geometry>
+        <material>
+          <ambient>1 0 0 1</ambient><diffuse>1 0 0 1</diffuse><emissive>1 0 0 1</emissive>
+        </material>
+      </visual>
+      <visual name="beacon_1664">
+        <pose>0.299988 0.299988 0.0025 0 0 0</pose>
+        <geometry><cylinder><radius>0.02</radius><length>0.005</length></cylinder></geometry>
+        <material>
+          <ambient>1 0 0 1</ambient><diffuse>1 0 0 1</diffuse><emissive>1 0 0 1</emissive>
+        </material>
+      </visual>
+      <visual name="beacon_1671">
+        <pose>0.299988 0.000000 0.0025 0 0 0</pose>
+        <geometry><cylinder><radius>0.02</radius><length>0.005</length></cylinder></geometry>
+        <material>
+          <ambient>1 0 0 1</ambient><diffuse>1 0 0 1</diffuse><emissive>1 0 0 1</emissive>
+        </material>
+      </visual>
+      <visual name="beacon_1677">
+        <pose>0.299988 -0.299988 0.0025 0 0 0</pose>
+        <geometry><cylinder><radius>0.02</radius><length>0.005</length></cylinder></geometry>
+        <material>
+          <ambient>1 0 0 1</ambient><diffuse>1 0 0 1</diffuse><emissive>1 0 0 1</emissive>
+        </material>
+      </visual>
+      <visual name="beacon_1668">
+        <pose>0.000000 0.290000 0.0175 0 0 0</pose>
+        <geometry><cylinder><radius>0.04</radius><length>0.005</length></cylinder></geometry>
+        <material>
+          <ambient>1 0 0 1</ambient><diffuse>1 0 0 1</diffuse><emissive>1 0 0 1</emissive>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

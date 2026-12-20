@@ -33,7 +33,9 @@ install(TARGETS kipa_sensor_model
   RUNTIME DESTINATION bin
   INCLUDES DESTINATION include
 )
-install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
+# Data: beacon map, Gazebo pad model, world templates, start script (Task 8).
+install(DIRECTORY config models worlds DESTINATION share/${PROJECT_NAME})
+install(PROGRAMS scripts/start_world.sh DESTINATION share/${PROJECT_NAME}/scripts)
 
 ament_export_targets(kipa_simTargets HAS_LIBRARY_TARGET)
 ament_export_dependencies(eigen3_cmake_module Eigen3)
@@ -53,6 +55,12 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_csv_export test/test_csv_export.cpp)
   target_link_libraries(test_csv_export kipa_sensor_model)
+
+  # Task 8: pad model beacons == beacons.yaml via R_padlink_M; no world-level plugin.
+  find_package(ament_cmake_test REQUIRED)
+  ament_add_test(test_world_assets
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/test_world_assets.py ${CMAKE_CURRENT_SOURCE_DIR}
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO)
 endif()
 
 ament_package()

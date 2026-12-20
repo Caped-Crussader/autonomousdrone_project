@@ -413,3 +413,123 @@ RED was a link failure: every function under test was undefined. Note that 28 te
 | Emission cone ignored | `Geometry.EmissionConeLimitsSmallLeds` |
 
 The original was restored, byte-identical, with 28/28 passing.
+
+---
+
+## Task 8 — Gazebo assets: pad model, world, start script
+
+**Files:**
+- `kipa_sim/models/kipa_pad/{model.config,model.sdf}`, `kipa_sim/worlds/kipa_landing.sdf.in`, `kipa_sim/scripts/start_world.sh`;
+- `kipa_sim/test/test_world_assets.py`;
+- `kipa_sim/CMakeLists.txt` modified: installs `config models worlds` + the script to `share/kipa_sim`, and registers the asset test.
+
+**`kipa_pad`** is a static model:
+- `pad_link` has its origin at the **top-surface centre**.
+- The collision and visual box is 1 × 1 × 0.04 at `0 0 −0.02`.
+- Seven emissive red cylinders sit at `p_link = R_padlink_M · p_M` (r 0.02, h 0.005). 1668 has r 0.04 and sits 1.5 cm above the surface, at its mapped y = −0.015.
+- I added a white stripe on the pad's front edge (+Y = z_M, towards 1664/1665/1668), so the pad heading is visible in the GUI.
+
+**`kipa_landing.sdf.in`** is a byte-for-byte copy of PX4 v1.17 `default.sdf` (minus its UTF-8 BOM), with these changes:
+- the world is renamed `kipa_landing`;
+- it includes `model://kipa_pad` as `landing_pad` at `@PAD_POSE@`;
+- it includes `model://x500` as `x500_0` at `@DRONE_POSE@`, with the 250 Hz `OdometryPublisher` inside the include;
+- it has **no world-level `<plugin>`**.
+
+**`start_world.sh [TEMPLATE] [PAD_POSE] [DRONE_POSE] [--gui]`:**
+- Defaults: the template is `kipa_landing.sdf.in`, the pad is `0 0 0.04 0 0 0`, the drone is `6 4 0.24 0 0 0`.
+- It validates that each pose is six numbers, renders the world with `sed` into `$XDG_RUNTIME_DIR/kipa_worlds/<name>.sdf`, refuses to start if a placeholder is left, sources `env.sh`, and runs `gz sim -r -s`.
+- `--gui` also starts `gz sim -g`, which is killed on exit.
+- It resolves its own path through `readlink -f`, so it also works from the `--symlink-install` install space.
+
+### Rulings
+1. **`spherical_coordinates` set to GEC Goa** (15.42734419, 73.9815321, 121 m) instead of PX4's Zurich default. process.md §10 asks for this, and PX4 then logged `Setting world origin to lat: 15.42734419, lon: 73.9815321, alt: 121`. *Cost:* none.
+2. **Added an automated asset check** (`test_world_assets.py`, run by ctest). The plan has no test for Task 8. The check covers:
+   - the pad-SDF beacons match `beacons.yaml` through `R_padlink_M` (pre-flight ruling, Task 7 → 8);
+   - the collision top face is at the link origin;
+   - there is no world-level plugin;
+   - the odometry publisher is at 250 Hz.
+
+   I verified it **fails** on a mutated copy (a moved beacon plus an injected world plugin).
+
+### Verification (plan Steps 2–4), all run headless in the container
+
+**Step 2: the world alone.** Plan: `gz topic -l | grep -E 'kipa_landing/clock|x500_0/odometry|imu'` should give three lines.
+
+```text
+/model/x500_0/odometry
+/model/x500_0/odometry_with_covariance
+/world/kipa_landing/clock
+/world/kipa_landing/model/x500_0/link/base_link/sensor/imu_sensor/imu
+```
+
+✅ This passes. There are 4 lines, not 3, only because the odometry publisher also
+advertises `odometry_with_covariance`. The imu topic, and the `/world/kipa_landing/wrench*`
+topics (ApplyLinkWrench), prove that PX4's `server.config` loaded.
+
+**Step 4: odometry rate.**
+```text
+$ timeout 5 gz topic -e -t /model/x500_0/odometry | grep -c '^header'      →  1226   (≈245 Hz, needs ≥ 1150) ✅
+$ timeout 5 gz topic -e -t /world/kipa_landing/pose/info | grep -c '^header' →  246  (≈49 Hz: why the plan adds the publisher)
+```
+
+**Step 3: PX4 attaches.** I started PX4 as `sleep infinity | PX4_GZ_MODEL_NAME=x500_0 PX4_HOME_LAT=… PX4_PARAM_NAV_DLL_ACT=0 HEADLESS=1 make px4_sitl gz_x500`:
+
+```text
+INFO  [init] gazebo already running world: kipa_landing
+INFO  [init] Setting world origin to lat: 15.42734419, lon: 73.9815321, alt: 121
+INFO  [init] PX4_GZ_MODEL_NAME set, PX4 will attach to existing model
+INFO  [gz_bridge] world: kipa_landing, model: x500_0
+INFO  [tone_alarm] home set
+```
+
+Nobody can type at the `pxh>` prompt headlessly, so I drove PX4 with its client binaries
+(`build/px4_sitl_default/bin/px4-commander takeoff` and `px4-listener`, run from `rootfs/`). This works, and it is a handy way to script PX4:
+
+```text
+px4-commander takeoff → "Ready for takeoff!", "Takeoff detected"; vehicle_local_position z = −2.12 m, nav_state 4 (loiter)
+px4-commander land    → "Landing at current position", "Landing detected", "Disarmed by landing"
+```
+
+✅ Attach, home set, takeoff and land all pass. ⚠ **Not verified:** that "the pad is visible in
+the GUI". I ran headless and cannot see a screen. Run `start_world.sh --gui` to check it yourself.
+
+### ⚠ Two "verified facts" that turned out wrong on this machine
+
+These matter for Tasks 9 and 11.
+
+**1. Gazebo odometry is NOT relative to the spawn pose.** CLAUDE.md and plan line 117 say
+"Odometry is relative to the spawn pose… True world pose = spawn pose ∘ odometry pose".
+I tested with a yawed spawn (drone `6 4 0.24 0 0 0.7`, pad `1 2 0.04 0 0 0.5`):
+
+```text
+/model/x500_0/odometry   position (6, 4, −0.0157)   orientation z=0.342898 w=0.939373  (= yaw 0.7)
+/world/.../pose/info     x500_0   (6, 4, −0.0156)   orientation z=0.342898 w=0.939373
+                         landing_pad (1, 2, 0.04)   orientation z=0.247404 (= yaw 0.5)
+```
+
+- **Odometry = the model's world pose:** absolute x, y and yaw. The z ≈ −0.016 is not "relative to spawn" either. `x500_base` has a model-level `<pose>0 0 .24</pose>`, so `base_link` is **0.24 m above the `x500_0` model frame**. With the skids resting (0.227 m below `base_link`), the model origin sits at about −0.013 m.
+- **For Task 9:** `T_W_bodyFLU = T_W_model(odometry) · Translation(0, 0, 0.24)`. Do **not** compose with the spawn pose, or every position doubles.
+
+**2. `PX4_PARAM_NAV_DLL_ACT=0` did not take effect.**
+- First clean run: the variable was in the px4 process environment (checked in `/proc/<pid>/environ`), and rcS applies `PX4_PARAM_*` with `param set` before the airframe. Yet `px4-param show NAV_DLL_ACT` returned **2**, and arming was denied ("No connection to the GCS").
+- Second run: non-default values via env **do** work. `PX4_PARAM_COM_OF_LOSS_T=0.5` and `PX4_PARAM_COM_RCL_EXCEPT=4` both applied.
+- What fails is setting a param to its **firmware default** (NAV_DLL_ACT's is 0) when the airframe then runs `param set-default NAV_DLL_ACT 2`. I did not finish tracing why in `parameters.cpp`.
+- **Workaround that works:** set it at runtime after boot with `px4-param set NAV_DLL_ACT 0`. Task 11's `start_px4.sh` should do that, and then check the value with `px4-param show`.
+
+**Side effect I caused, then cleaned up:** the runtime `param set` and the env params were
+*autosaved* into PX4's SITL `build/px4_sitl_default/rootfs/parameters.bson`. That would have
+silently changed your SITL runs (no GCS-loss failsafe, RC loss ignored). I reset
+`NAV_DLL_ACT`, `COM_RCL_EXCEPT` and `COM_OF_LOSS_T` and ran `param save`. `param show -c` is back to
+calibration IDs, flight counters and `SYS_AUTOSTART` only. `COM_FLIGHT_UUID` and `LND_FLIGHT_T_LO`
+moved forward by my test flights, as they do on any flight. Anything that sets params at
+runtime in the future should `param reset` + `param save` on exit.
+
+**Yaw convention, confirmed on real PX4:** Gazebo yaw 0.7 rad → PX4 heading 48.2°
+(expected 90° − 40.1° = 49.9°). The 1.7° gap is EKF/magnetometer settling, not a convention error.
+
+**Housekeeping:**
+- Before starting anything I checked that no sim of yours was running.
+- I stopped everything I started, by PID. Note that `pkill -f <pattern>` matches the shell that runs it and kills it (exit 144). Kill by PID.
+- I also verified that `colcon test-result` really returns 1 when a test fails (fed it a failing JUnit file), so the README's advice is correct.
+
+**Suite after Task 8:** `kipa_sim` 33/33 (28 gtests + asset check, plus result files), `landing_core` 72/72.

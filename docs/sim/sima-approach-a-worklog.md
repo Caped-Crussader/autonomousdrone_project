@@ -329,3 +329,87 @@ safety behaviours by breaking the code on purpose and checking that the right te
 | COMMIT ignores mode loss | `ModeLossFromEveryActiveState` |
 
 The original was restored (byte-identical), and the suite was back to 31/31.
+
+---
+
+## Task 7 — `kipa_sim`: sensor model library (no ROS)
+
+**Files:**
+- `ros2_ws/src/kipa_sim/{package.xml,CMakeLists.txt}`, `config/beacons.yaml`;
+- `include/kipa_sim/{sensor_model,csv_export}.hpp`, `src/{sensor_model,csv_export}.cpp`;
+- `test/{test_sensor_model,test_roundtrip,test_csv_export}.cpp`.
+
+**Package shape.**
+- Library `kipa_sensor_model`: Eigen plus yaml-cpp, no ROS. It is exported as a CMake target for Task 9's node.
+- `config/` is installed to `share/kipa_sim`.
+- The round-trip test links the real `landing_core::landing_core` (exported in Task 3).
+
+**What the model does each frame** (`SensorModel::step`, one call = one 380 Hz frame):
+
+1. **Noise processes evolve.** This happens every frame, whether or not a pose is output.
+2. **Per-beacon visibility.** A beacon must be in front of the sensor, within the 65° radial cone, inside its range (small LEDs 0.15–5.76 m outdoors; 1668 0.40–16.88 m), and within its emission cone (±80° / ±65° from the pad normal). Between 60° and 65°, a beacon is seen with probability `(65−θ)/5`, re-drawn every frame, so it flickers like the real one at the FOV edge.
+3. **Relative angles** for every visible beacon (`atan2(x,y)`, `atan2(z,y)` + 0.7 mrad noise), a cosmetic intensity and width, and a FOV report (sensor count 3/2/1 for θ < 45°/55°/else).
+4. **6DOF** only if ≥ 3 mapped beacons are visible and some triple spans more than 0.01 m².
+5. **Failure state machine** (`Normal / DegradeRamp / DegradeFreeze / Lost`):
+   - **Natural loss** (geometry): no pose output. Relock needs 3.0 s of *continuous* availability; then the bias is re-drawn and the pose jumps 10–35 cm.
+   - **DEGRADE** (injected, or spontaneous at 1/60 s⁻¹):
+     - over 0.3 s the reported σ ramps to U(0.15, 0.9) m while the bias drifts to a 10–35 cm offset;
+     - then the position freezes, bit-identical, for 0.25 s;
+     - then LOST for 3.0 s;
+     - then relock with the offset removed. That removal *is* the jump.
+   - **DROPOUT** (injected): no pose for `duration_s`, then relock with a jump.
+   - There is **no validity flag anywhere**. `fault_active` exists only for the evaluator.
+6. **Frame time** = truth time + 1 frame of latency. `seq` starts at 1, like the real log's `idx`.
+
+Also in `sensor_model.hpp`, shared with Task 9:
+- `truthToSensorPose` (Gazebo ENU/FLU chain → `T_M_S`);
+- `nedFromFluEnu` (Gazebo body orientation → PX4 `q_NB`);
+- `R_padlink_M`;
+- `defaultBeacons()`, `loadBeaconsYaml()`, `quantizeVariance()`.
+
+### Rulings
+
+1. **Jitter and the bias shape (fact-check C3 vs the plan).**
+   - The plan defines jitter as white noise with σ = 0.5 mm, and the bias as a first-order OU process (σ = `biasSigmaPos(d)`, τ = 0.5 s).
+   - Fact-check C3 measured jitter as **the std of second differences: 0.35–0.65 mm**.
+   - The plan's literal model gives a second-difference std of ~1.8–2.2 mm. The OU process's per-frame steps alone are 1.28 mm at d = 1 m. That breaks the plan's own `Noise.JitterSmall` band of [0.3, 1.5] mm, and the measured value.
+   - I **verified this by mutation**: the plan-literal OU makes `JitterSmall` fail with 1.82–1.89 mm.
+   - **Decision:**
+     - The bias is a *smooth* second-order process: OU(τ) followed by a first-order lag(τ), scaled by √2 so its stationary σ is still `biasSigmaPos(d)`.
+     - `jitter_pos_m` / `att_jitter_deg` mean the second-difference std, as measured. The white σ is `jitter/√6`.
+   - **Result:** second-difference std ≈ 0.5 mm, and the bias spread still matches the reported σ. That is pinned by the new test `Noise.BiasMatchesReportedSigma`.
+   - *Cost if wrong:* the high-frequency noise in the sim is ~4× lower than the plan's literal model, but it matches the real log.
+2. **"Turn noise off" needs a knob.** Added `pos_bias_scale` (default 1; 0 = no position bias), because `biasSigmaPos` is a fixed function. The reported variance is unchanged by it. *Cost:* none.
+3. **`biasSigmaPos(d) = max(0.007, 0.0125·d)` kept as the plan specifies**, although process.md says "≈ 0.7 cm below 1.2 m". At d = 1 m the model reports 1.25 cm, about 1.8× the measured value. This errs on the *harder* side (Review Focus #1: the fake must not be easier than reality), and it is replaced by outdoor numbers later. *Cost:* the sim is slightly pessimistic at 0.6–1.6 m.
+4. **`visible()` is deterministic** (cone to 65°, range, emission). The random 60–65° fade happens in `step()`, because `visible()` is `const` and the geometry tests need exact answers. The tests keep their geometry out of the fade band.
+5. **InjectFault constants** are duplicated as `kFaultDegrade=1` and `kFaultDropout=2` (pre-flight ruling 1). DEGRADE ignores `duration_s`, and it is ignored unless the model is NORMAL with 6DOF available. DROPOUT always applies.
+6. **The relock jump differs by cause.** After DEGRADE, the jump comes from removing the drift, with no extra offset. After natural loss or DROPOUT, a random-direction offset of 10–35 cm (or `jump_m`) is added on relock and **decays with τ = 0.5 s**. A permanent 10–35 cm error would contradict the sensor's cm-level accuracy. The plan didn't say how long the jump lasts. *Cost if wrong:* the controller sees jumps that heal; the real sensor might hold them longer.
+7. **Spontaneous DEGRADE is off in every test** except `SpontaneousDegradeRate` and `Seeded`, so a seed can never fire a fault in the middle of an unrelated test.
+8. **`beacons.yaml`** is a plain YAML list (`id, x, y, z, mapped, high_power`), loaded with yaml-cpp. `Config.BeaconsYamlMatchesDefaults` keeps it identical to `defaultBeacons()`.
+9. **The CSV `width` is ×80 for 1668** (read literally from the plan). It is cosmetic.
+
+### Tests (TDD)
+
+RED was a link failure: every function under test was undefined. Note that 28 tests failed to link because of `SensorModel::SensorModel`.
+
+- **The plan's tests, as specified:**
+  - `Geometry.AllSixAt1m`, `CornersLostNearGround` (65.9° invisible, 57.65° visible, and 58.5° at h = 0.26), `NothingVeryLow` (66.6°), `SmallLedRangeOutdoor`, `HomingBeaconRange`, `CollinearColumnRejected` (h = 0.4, x = −0.8, so the +Q column is at ~70°);
+  - `Noise.Rate`, `JitterSmall`, `ReportedSigmaMatchesLog` (the variance equals the 2⁻¹⁶-quantized σ², exactly);
+  - `FailureSignature.NeverInvalid`, `DegradeShape` (σ > 0.15 → ≥ 90 frozen → 3.0 ± 0.01 s silence → 0.3 ± 0.05 m jump), `Seeded`;
+  - `RoundTrip.PadRecoveredFromFakePose`: 200 seeded random scenes, with the pad at any position and yaw, the drone ≤ 5 m away, roll/pitch ≤ 20°, and any yaw. Both the raw chain and the model's noise-free output give the true pad position via `landing_core::padRelNed` to 1e-6. At least 50 cases had the pad in view.
+  - `RoundTrip.BearingPointsAtHomingBeacon`: within 1e-6 rad.
+- **Extra tests:** `Config.DefaultBeaconsMatchPlan`, `Config.BeaconsYamlMatchesDefaults`, `Geometry.EmissionConeLimitsSmallLeds`, `Geometry.FadeBandIsProbabilistic`, `Noise.LatencyOneFrame`, `Noise.BiasMatchesReportedSigma`, `Noise.RelativeAnglesMatchGeometry`, `FailureSignature.DropoutThenRelockJump`, `FailureSignature.NaturalLossNeedsRelocalizeTime`, `FailureSignature.SpontaneousDegradeRate`.
+- **Frame-convention pins:**
+  - `RoundTrip.GazeboYawZeroIsPx4East`: Gazebo yaw 0 = nose east = PX4 heading 90°.
+  - `RoundTrip.LevelNoseNorthAbovePadIsIdentity`: this ties the Gazebo chain to Task 3's convention (`R_MS = I`, `p_MS = (0,−1,0)`).
+- **`CsvExport.*`:** the headers are byte-identical to `Raw/raw_csv`, and a row is formatted exactly like the vendor's, using a real row's numbers.
+
+**GREEN:** 22 + 4 + 2 = 28 tests pass on the first run. A first-run pass proves less, so I **mutation-tested** it:
+
+| Mutation | Caught by |
+|---|---|
+| Plan-literal single-OU bias | `Noise.JitterSmall` (1.82–1.89 mm > 1.5 mm) |
+| Sign error in `R_padlink_M` | all 3 `RoundTrip` frame tests |
+| Emission cone ignored | `Geometry.EmissionConeLimitsSmallLeds` |
+
+The original was restored, byte-identical, with 28/28 passing.

@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>kipa_sim</name>
+  <version>0.1.0</version>
+  <description>
+    Simulated Sixdof Kipa sensor: a ROS-free sensor model reproducing the measured noise,
+    field of view, ranges and silent failure signature (plan Task 7), Gazebo pad model and
+    worlds (Task 8), and fake_kipa_node (Task 9).
+  </description>
+  <maintainer email="noreply@example.com">autonomousdrone team</maintainer>
+  <license>Proprietary</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>eigen3_cmake_module</buildtool_depend>
+
+  <depend>eigen</depend>
+  <depend>yaml-cpp</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>landing_core</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

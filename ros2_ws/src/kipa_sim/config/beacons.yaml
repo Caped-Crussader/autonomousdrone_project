@@ -1,0 +1,13 @@
+# Kipa pad beacon map, frame M (metres). Beacons lie in the x–z plane; +y points into the pad.
+# Q = 19660/65536 = 0.299988 (the vendor map's fixed-point value).
+# 1668 is the high-power homing LED: NOT part of the 6DOF map (vendor rule), unmapped.
+# Source: process.md §2 / plan Global Constraints. Keep in sync with kipa_sim::defaultBeacons()
+# (test Config.BeaconsYamlMatchesDefaults enforces it).
+beacons:
+  - {id: 1665, x: -0.299988, y: 0.0,   z:  0.299988, mapped: true,  high_power: false}
+  - {id: 1678, x: -0.299988, y: 0.0,   z:  0.0,      mapped: true,  high_power: false}
+  - {id: 1672, x: -0.299988, y: 0.0,   z: -0.299988, mapped: true,  high_power: false}
+  - {id: 1664, x:  0.299988, y: 0.0,   z:  0.299988, mapped: true,  high_power: false}
+  - {id: 1671, x:  0.299988, y: 0.0,   z:  0.0,      mapped: true,  high_power: false}
+  - {id: 1677, x:  0.299988, y: 0.0,   z: -0.299988, mapped: true,  high_power: false}
+  - {id: 1668, x:  0.0,      y: -0.015, z:  0.29,    mapped: false, high_power: true}

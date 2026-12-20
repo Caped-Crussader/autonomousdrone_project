@@ -187,3 +187,36 @@ Summary: 17 tests, 0 errors, 0 failures, 0 skipped
 $ ./build/landing_core/test_frames | tail -1        →  [  PASSED  ] 10 tests.
 $ ./build/landing_core/test_time_buffer | tail -1   →  [  PASSED  ] 5 tests.
 ```
+
+---
+
+## Task 4 — `landing_core`: measurement gate
+
+**Files:** `include/landing_core/gate.hpp`, `src/gate.cpp`, `test/test_gate.cpp`; `CMakeLists.txt` (+ `src/gate.cpp`, + `test_gate`).
+
+**What it does.** The real sensor never reports itself invalid (`Pose6Dof.valid` is
+always 1). The gate therefore decides for itself, per sample, in the plan's fixed
+order: staleness → variance → freeze → settling → innovation. The first failure wins.
+
+**Choices the plan left open (all documented in `gate.hpp`):**
+- **Gap and freeze tracking see every sample, whatever its verdict.** A gap is measured between consecutive *received* samples (`s.t`), so a frozen or high-variance sample still counts as "a sample arrived".
+- **Settling only consumes a slot when the sample passed checks 1–3** (the plan says so). Test `SettlingCountsOnlySamplesPassingEarlierChecks` pins it.
+- **"Consecutive" innovation rejections** are broken by any other verdict (an Accept, or any other reject). Test `InnovationRunBrokenByAccept`.
+- **Counter boundary.** After 20 `RejectInnovation`s, the **21st** returns `ReinitEstimator` (if allowed) and the counter resets. With `reinit_allowed=false`, it keeps returning `RejectInnovation`. If reinit becomes allowed later, the next large-innovation sample re-initialises.
+- **`mahalanobis_sq = nullopt`** (estimator not initialised) skips the innovation check, so the wrapper can initialise the filter from the first clean sample. Test `AcceptsWhenEstimatorNotInitialised`.
+- **NaN is rejected.** The comparisons are written as `!(x <= limit)`, so a NaN variance or Mahalanobis distance is rejected rather than accepted.
+- **`sixdofTrusted(now)`** is true if the last Accept/Reinit *sample stamp* is within `lost_s` (0.3 s) of `now`. It is false before anything has been accepted.
+- **`toString(Verdict)`** is added for logging.
+
+**Tests.** RED was a link failure, with undefined `MeasurementGate::evaluate`/ctor/`reset`/`sixdofTrusted`.
+- **The plan's 8 tests, as specified:** `AcceptsNominal`, `RejectsStale`, `RejectsHighVariance`, `RejectsFreeze`, `SettleAfterGap`, `LostAfterSilence`, `DriftReinit`, `RealFailureSignature`.
+- **`RealFailureSignature`** replays the measured failure, with these expectations:
+  - 100 good samples;
+  - σ ramp 1→89 cm over 200 samples: no Accept once σ > 5 cm;
+  - 97 bit-identical frozen samples: no Accept;
+  - 3.0 s silence: `sixdofTrusted` false from 0.31 s on;
+  - 20 samples jumped +0.355 m: all `RejectSettling`.
+- **4 extras:** `AcceptsWhenEstimatorNotInitialised`, `SettlingCountsOnlySamplesPassingEarlierChecks`, `InnovationRunBrokenByAccept`, `ResetClearsState`.
+- **Also:** `RejectsStale` checks the other side of the boundary (0.029 s → Accept). `DriftReinit` checks that the counter resets after a reinit.
+
+**GREEN:** `./build/landing_core/test_gate` → `[  PASSED  ] 12 tests.` No compiler warnings.

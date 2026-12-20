@@ -1,0 +1,97 @@
+# `sima` branch worklog — simulation pipeline, approach A, Tasks 1–8
+
+This is a running record of what Claude did on the `sima` branch, so you can compare
+it against your own parallel work. It is updated in the same commit as each task.
+
+- **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8.
+- **Spec (binding when the plan is ambiguous):** [`process.md`](../../process.md) §2, §5–§8, §10.
+- **Evidence for sensor numbers:** [`docs/reviews/2026-12-03-fact-check-process-and-review.md`](../reviews/2026-12-03-fact-check-process-and-review.md).
+- **Branch:** `sima`, cut from `sim` at `7942835`.
+
+Approach A means PX4 Offboard velocity setpoints from a plain ROS 2 node. Tasks 1–8
+build everything *below* that node: workspace, message contract, the ROS-free
+`landing_core` library (frames, gate, Kalman filter, FSM), the fake Kipa sensor model,
+and the Gazebo world. The Offboard node itself is Task 10.
+
+## How I worked (skills, plugins, tools)
+
+| What | Used for |
+|---|---|
+| `superpowers:executing-plans` | Running the plan task by task in one session, with a progress ledger and a "ruling" for every deviation from the plan. |
+| `superpowers:test-driven-development` | Every C++ task: write the gtests first, build, **watch them fail**, then implement until they pass. |
+| `superpowers:verification-before-completion` | No task is marked done without the test command's real output. |
+| advisor (a second model reviewing my transcript) | Consulted before starting; it flagged the git-staging trap, the `colcon test` exit-code trap, and the jitter conflict in Task 7. |
+| `feature-dev:code-reviewer` (plugin agent) | Planned for the final whole-branch review after Task 8. |
+| `distrobox enter px4 -- bash -c '…'` | Every build/test/sim command runs inside the Ubuntu 24.04 container. Each entry costs ~10 s, so I chain build + test + result in one call. |
+
+The progress ledger lives in `.superpowers/sdd/2026-12-05-simulation-pipeline/progress.md`
+(git-ignored scratch). Everything important from it is copied into this file.
+
+### Things I deliberately did **not** touch
+
+Your uncommitted edits were carried onto `sima` when I branched, and I never staged
+them: `.gitignore` (`/Research_Papers/`), `README.md`,
+the extra line in the plan file, and `docs/research/`. Where a task had to change
+`.gitignore`, I staged **only my lines** by writing the index blob by hand
+(`git hash-object -w` + `git update-index --cacheinfo`), so `git diff .gitignore`
+still shows your `/Research_Papers/` line as unstaged. (The newline after `CLAUDE.md`
+is committed, since appending lines needs it.)
+
+Commits carry no Claude attribution lines (your standing preference).
+
+## Rulings (decisions the plan did not settle, or where I deviated)
+
+Each ruling reads: what I decided, why, and what it costs if I'm wrong.
+They are repeated in the task sections below.
+
+1. **InjectFault constants duplicated in `kipa_sim`.** The sensor-model library is
+   ROS-free, so it cannot include the generated `falcon_interfaces` header. It defines
+   `DEGRADE=1`, `DROPOUT=2` itself, with a comment that they must match
+   `InjectFault.srv`. Task 9's node should `static_assert` they match. *Cost if wrong:*
+   a silent kind mismatch, caught at compile time in Task 9.
+2. **`kipa_sim/CMakeLists.txt` is created in Task 7, and Task 8 modifies it.** The plan
+   says "Create" in both. *Cost:* none.
+
+---
+
+## Task 1 — workspace scaffold and environment
+
+**Files:** `ros2_ws/env.sh`, `ros2_ws/README.md`, `ros2_ws/src/.gitkeep`, `.gitignore` (+4 lines).
+
+**What `env.sh` does.** It is meant to be `source`d, so it never calls `exit`
+(that would close your terminal) or `set -e`. It:
+1. Finds the repo from its own location (`BASH_SOURCE`), so it works from any directory.
+   It exports `KIPA_REPO` and `KIPA_WS` for later scripts.
+2. Uses `PX4_DIR` (default `~/Code/PX4-Autopilot`) and `WS_PX4` (default `~/Code/ws_px4`).
+   You can override either before sourcing.
+3. Checks that `gz_env.sh`, Jazzy and the `ws_px4` install exist. If one is missing, it
+   prints how to fix that and `return`s 1.
+4. Sources Jazzy, then `ws_px4`, then PX4's `gz_env.sh`. That last one appends
+   PX4's models and worlds to `GZ_SIM_RESOURCE_PATH` and sets
+   `GZ_SIM_SERVER_CONFIG_PATH` (IMU, NavSat, etc.).
+5. Sources `ros2_ws/install/setup.bash` if the workspace has been built.
+6. Appends `ros2_ws/src/kipa_sim/models` to `GZ_SIM_RESOURCE_PATH` **after**
+   `gz_env.sh`, and only once, so sourcing twice doesn't duplicate it.
+
+**Verification (plan Step 2), run in the container:**
+```
+$ source ros2_ws/env.sh && echo $GZ_SIM_RESOURCE_PATH && ros2 interface show px4_msgs/msg/VehicleStatus | grep -c NAVIGATION_STATE_OFFBOARD
+/opt/ros/jazzy/share:/home/vaibhav/Code/PX4-Autopilot/Tools/simulation/gz/models:/home/vaibhav/Code/PX4-Autopilot/Tools/simulation/gz/worlds:/home/vaibhav/Code/autonomousdrone_project/ros2_ws/src/kipa_sim/models
+1
+```
+This matches Expected: the path contains both `kipa_sim/models` and `Tools/simulation/gz/models`, and the output ends with `1`.
+
+I also checked the error path:
+```
+$ ( PX4_DIR=/nonexistent; source ros2_ws/env.sh; echo "rc=$?" ); echo "shell still alive"
+env.sh: /nonexistent/build/px4_sitl_default/rootfs/gz_env.sh not found.
+env.sh: run `make px4_sitl` once in /nonexistent to generate it.
+rc=1
+shell still alive
+```
+
+**`.gitignore`:** added `ros2_ws/build/`, `ros2_ws/install/`, `ros2_ws/log/`, `sim_runs/`.
+
+**README:** the build and test commands from the plan, plus a note that **`colcon test`
+returns 0 even when tests fail**. Only `colcon test-result` reports failures (and
+returns non-zero), so always chain the two.

@@ -29,6 +29,10 @@ Re-source it after every build so new packages are found.
 cd ros2_ws && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo
 ```
 
+If you switch an existing build between `--symlink-install` and a plain `colcon build`,
+delete `build/` and `install/` first. Otherwise `falcon_interfaces` fails with
+"failed to create symbolic link … existing path cannot be removed: Is a directory".
+
 ## Test
 
 ```bash

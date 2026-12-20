@@ -41,6 +41,7 @@ struct FsmConfig {
   // HOMING/TRACK descend only while the estimate was updated within this time (2 x the
   // gate's 30 ms staleness). sixdof_trusted lingers for lost_s (0.3 s) after the last
   // accepted sample; this stops descent on stale data before the FSM leaves TRACK.
+  // TRACK -> COMMIT (no abort after it) also requires this freshness.
   double descent_fresh_s = 0.06;
   // TRACK descends only while |v_drone_xy - v_pad_xy| is below this (process.md §8,
   // "and while |v_rel_xy| is small"). Starting value; tune in SITL.

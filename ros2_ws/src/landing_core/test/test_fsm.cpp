@@ -366,6 +366,24 @@ TEST(Fsm, CommitEntry) {
   EXPECT_NEAR(c.v_N.z(), 0.35, 1e-12);
 }
 
+TEST(Fsm, NoCommitOnStaleEstimate) {
+  // COMMIT has no abort, so it must never be entered on stale data. sixdof_trusted lingers
+  // 0.3 s after the last accepted sample (e.g. a DEGRADE starting while waiting at the
+  // commit height); an estimate 0.1 s old must not trigger it. S3 does not measure descent
+  // inside COMMIT (plan line 793), so only this test pins it.
+  LandingFsm f{FsmConfig{}};
+  double t = driveTo(f, State::TRACK);
+  FsmInputs in = withSixdof(base(t += kDt), 0.03, 0.0, 0.36);
+  in.v_drone_N = Eigen::Vector3d(0.05, 0.0, 0.0);
+  in.estimate_age_s = 0.1;
+  f.step(in);
+  EXPECT_EQ(f.state(), State::TRACK);
+  in.t = (t += kDt);
+  in.estimate_age_s = 0.03;  // fresh -> the same conditions do commit
+  f.step(in);
+  EXPECT_EQ(f.state(), State::COMMIT);
+}
+
 TEST(Fsm, NoCommitWhenRelativeVelocityHigh) {
   LandingFsm f{FsmConfig{}};
   const double t = driveTo(f, State::TRACK);

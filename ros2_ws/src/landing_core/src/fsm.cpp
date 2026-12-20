@@ -86,9 +86,11 @@ Command LandingFsm::step(const FsmInputs& in) {
         enter(in.bearing_fresh ? State::HOMING : State::RECOVER, t);
         break;
       }
-      const bool estimate_ok = in.estimate_valid && in.estimate_age_s <= c_.estimate_fresh_s;
+      // COMMIT has no abort, so it is entered only on FRESH data (descent_fresh_s), not on
+      // an estimate that is merely still valid (estimate_fresh_s) or still "trusted".
+      const bool estimate_fresh = in.estimate_valid && in.estimate_age_s <= c_.descent_fresh_s;
       const double v_rel = (in.v_drone_N.head<2>() - in.v_pad_N.head<2>()).norm();
-      if (estimate_ok && in.h_sensor <= c_.commit_height_m + 0.02 && in.r_N.head<2>().norm() < c_.commit_exy_m &&
+      if (estimate_fresh && in.h_sensor <= c_.commit_height_m + 0.02 && in.r_N.head<2>().norm() < c_.commit_exy_m &&
           v_rel < c_.commit_vrel_m_s) {
         enter(State::COMMIT, t);
       }

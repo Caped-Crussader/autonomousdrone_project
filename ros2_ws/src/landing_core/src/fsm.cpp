@@ -102,7 +102,9 @@ Command LandingFsm::step(const FsmInputs& in) {
       break;
 
     case State::TOUCHDOWN:
-      if (!in.armed) enter(State::IDLE, t);
+      // Disarmed (done), or PX4 left Offboard: leaving Offboard for any reason -> IDLE
+      // (process.md §8). PX4's own COM_DISARM_LAND still disarms on the ground.
+      if (!in.armed || !in.offboard_active) enter(State::IDLE, t);
       break;
 
     case State::RECOVER:
@@ -160,12 +162,17 @@ Command LandingFsm::commandFor(const FsmInputs& in) {
       if (u.norm() > c_.vrel_max_m_s) u *= c_.vrel_max_m_s / u.norm();
       integral_ = (integral_ + e * dt).cwiseMax(-c_.i_limit).cwiseMin(c_.i_limit);
 
+      // Descend only inside the cone, on fresh data (not merely "still trusted"), and in
+      // TRACK only while not drifting relative to the pad (process.md §8).
       const bool in_cone = e.norm() < std::max(c_.cone_min_m, c_.cone_slope * h);
+      const bool fresh = in.estimate_age_s <= c_.descent_fresh_s;
+      const double v_rel = (in.v_drone_N.head<2>() - v_pad).norm();
       double vz = 0.0;
-      if (in_cone) {
+      if (in_cone && fresh) {
         if (state_ == State::HOMING && h > c_.homing_floor_m) {
           vz = std::min(c_.homing_descent_max_m_s, 0.3 * (h - c_.homing_floor_m) + 0.2);
-        } else if (state_ == State::TRACK && h > c_.commit_height_m + 0.02) {
+        } else if (state_ == State::TRACK && h > c_.commit_height_m + 0.02 &&
+                   v_rel < c_.track_descent_vrel_max_m_s) {
           vz = std::clamp(0.5 * (h - c_.commit_height_m), c_.track_descent_min_m_s, c_.track_descent_max_m_s);
         }
       }

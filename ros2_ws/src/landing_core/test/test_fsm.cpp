@@ -131,7 +131,9 @@ TEST(Fsm, ModeLossResetsToIdle) {
 }
 
 TEST(Fsm, ModeLossFromEveryActiveState) {
-  for (State s : {State::SEARCH, State::HOMING, State::TRACK, State::RECOVER, State::COMMIT}) {
+  // TOUCHDOWN included (final review #4): "leaving Offboard for any reason -> IDLE"
+  // (process.md §8); a pilot taking over after a false/brief `landed` must not get disarms.
+  for (State s : {State::SEARCH, State::HOMING, State::TRACK, State::RECOVER, State::COMMIT, State::TOUCHDOWN}) {
     for (bool lose_offboard : {true, false}) {
       LandingFsm f{FsmConfig{}};
       const double t = driveTo(f, s);
@@ -269,6 +271,56 @@ TEST(Fsm, NoDescentWhenUntrusted) {
   ASSERT_EQ(c.kind, Command::Kind::Velocity);
   EXPECT_LT(c.v_N.z(), 0.0);
   EXPECT_NEAR(c.v_N.z(), -0.5, 1e-12);
+}
+
+TEST(Fsm, NoDescentOnStaleEstimateWhileStillTrusted) {
+  // Final review #2 (Review Focus #3): sixdof_trusted stays true for lost_s (0.3 s) after
+  // the last accepted sample, e.g. while a DEGRADE's variance ramp is rejecting everything.
+  // The drone must stop descending as soon as the estimate is not fresh (age 0.1 s here,
+  // well past the 0.06 s descent_fresh_s default), even before TRACK is left.
+  LandingFsm f{FsmConfig{}};
+  double t = driveTo(f, State::TRACK);
+  FsmInputs in = withSixdof(base(t += kDt), 0.0, 0.0, 3.0);
+  in.estimate_age_s = 0.1;
+  Command c = f.step(in);
+  EXPECT_EQ(f.state(), State::TRACK);
+  ASSERT_EQ(c.kind, Command::Kind::Velocity);
+  EXPECT_EQ(c.v_N.z(), 0.0);
+  in = withSixdof(base(t += kDt), 0.0, 0.0, 3.0);
+  in.estimate_age_s = 0.03;  // fresh again -> normal descent
+  c = f.step(in);
+  EXPECT_NEAR(c.v_N.z(), 0.8, 1e-12);
+
+  // HOMING the same way (a bearing estimate that has stopped updating).
+  LandingFsm g{FsmConfig{}};
+  double tg = driveTo(g, State::HOMING);
+  FsmInputs hb = withBearing(base(tg += kDt), 0.0, 0.0, 8.0);
+  hb.estimate_age_s = 0.1;
+  c = g.step(hb);
+  EXPECT_EQ(g.state(), State::HOMING);
+  EXPECT_EQ(c.v_N.z(), 0.0);
+}
+
+TEST(Fsm, TrackHoldsAltitudeWhileDrifting) {
+  // Final review #3, process.md §8: TRACK descends only inside the cone AND while
+  // |v_rel_xy| is small (default limit 0.3 m/s); otherwise hold altitude and re-centre.
+  LandingFsm f{FsmConfig{}};
+  double t = driveTo(f, State::TRACK);
+  FsmInputs in = withSixdof(base(t += kDt), 0.0, 0.0, 2.0);  // centred: inside the cone
+  in.v_drone_N = Eigen::Vector3d(0.4, 0.0, 0.0);              // drifting 0.4 m/s vs the pad
+  Command c = f.step(in);
+  EXPECT_EQ(f.state(), State::TRACK);
+  EXPECT_EQ(c.v_N.z(), 0.0);
+  in = withSixdof(base(t += kDt), 0.0, 0.0, 2.0);
+  in.v_drone_N = Eigen::Vector3d(0.2, 0.0, 0.0);              // small relative velocity
+  c = f.step(in);
+  EXPECT_GT(c.v_N.z(), 0.0);
+  // Relative to a moving pad: drone matching the pad's 2 m/s is "not drifting".
+  in = withSixdof(base(t += kDt), 0.0, 0.0, 2.0);
+  in.v_pad_N = Eigen::Vector3d(0.0, 2.0, 0.0);
+  in.v_drone_N = Eigen::Vector3d(0.0, 1.9, 0.0);
+  c = f.step(in);
+  EXPECT_GT(c.v_N.z(), 0.0);
 }
 
 TEST(Fsm, ConeGateHoldsAltitude) {

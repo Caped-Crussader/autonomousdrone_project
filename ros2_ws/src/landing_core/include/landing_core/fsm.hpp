@@ -38,6 +38,13 @@ struct FsmConfig {
   double i_limit = 0.5;
   double vrel_max_m_s = 2.0;
   double estimate_fresh_s = 1.0;
+  // HOMING/TRACK descend only while the estimate was updated within this time (2 x the
+  // gate's 30 ms staleness). sixdof_trusted lingers for lost_s (0.3 s) after the last
+  // accepted sample; this stops descent on stale data before the FSM leaves TRACK.
+  double descent_fresh_s = 0.06;
+  // TRACK descends only while |v_drone_xy - v_pad_xy| is below this (process.md §8,
+  // "and while |v_rel_xy| is small"). Starting value; tune in SITL.
+  double track_descent_vrel_max_m_s = 0.3;
 };
 
 struct FsmInputs {
@@ -48,7 +55,7 @@ struct FsmInputs {
   bool sixdof_trusted = false;
   bool bearing_fresh = false;
   bool estimate_valid = false;
-  double estimate_age_s = 0.0;
+  double estimate_age_s = 0.0;  // time since the last measurement update of the estimator
   Eigen::Vector3d r_N = Eigen::Vector3d::Zero();       // pad minus drone, NED
   Eigen::Vector3d v_pad_N = Eigen::Vector3d::Zero();   // pad velocity, NED
   Eigen::Vector3d v_drone_N = Eigen::Vector3d::Zero(); // drone velocity, NED

@@ -89,7 +89,11 @@ class SensorModel {
   Frame step(const Truth& truth);  // one sensor frame
   // falcon_interfaces InjectFault kinds; takes effect on the next step().
   // DEGRADE ignores duration_s. jump_m = 0 -> random in [0.10, 0.35].
-  void injectFault(uint8_t kind, double duration_s, double jump_m);
+  // Returns whether the fault was accepted (the InjectFault `accepted` answer):
+  //   DEGRADE: only while NORMAL with 6DOF available on the last frame;
+  //   DROPOUT: duration_s > 0 (any state; it overrides an ongoing episode);
+  //   both: jump_m >= 0, nothing already pending; unknown kinds are refused.
+  bool injectFault(uint8_t kind, double duration_s, double jump_m);
   // Deterministic geometric visibility: in front, radial angle <= fov_max_deg, range,
   // emission cone. (The probabilistic 60–65 deg fade is applied in step().)
   bool visible(const Beacon& b, const Eigen::Isometry3d& T_M_S, double* radial_deg = nullptr) const;
@@ -113,6 +117,7 @@ class SensorModel {
 
   uint64_t seq_ = 0;
   std::optional<double> t_prev_;
+  bool avail_last_ = false;  // 6DOF geometrically available on the last frame
 
   // Smooth unit-variance bias: u = OU(tau), b = first-order lag of u (tau); output sqrt(2)*b.
   Eigen::Vector3d u_pos_, b_pos_, u_att_, b_att_;

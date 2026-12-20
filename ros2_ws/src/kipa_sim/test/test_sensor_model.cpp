@@ -142,7 +142,9 @@ TEST(Geometry, EmissionConeLimitsSmallLeds) {
   T.translation() = Eigen::Vector3d(-3.0, -0.3, 0.0);  // 3 m west, 0.3 m up: 84 deg off normal
   // Rotate the boresight (+y_S) to point from the sensor towards the pad centre.
   const Eigen::Vector3d dir = (-T.translation()).normalized();
-  T.linear() = Eigen::Quaterniond::FromTwoVectors(Eigen::Vector3d::UnitY(), dir).toRotationMatrix();
+  // dir lies in the x-y plane: a rotation about z by atan2(-dir.x, dir.y) maps +y onto it.
+  T.linear() = Eigen::AngleAxisd(std::atan2(-dir.x(), dir.y()), Eigen::Vector3d::UnitZ()).toRotationMatrix();
+  ASSERT_TRUE((T.linear() * Eigen::Vector3d::UnitY()).isApprox(dir, 1e-12));
   double deg = 0;
   EXPECT_FALSE(m.visible(beacon(m, 1678), T, &deg));
   EXPECT_LT(deg, 60.0);  // it IS inside the field of view
@@ -280,7 +282,9 @@ TEST(FailureSignature, NeverInvalid) {
   int poses_in_episode = 0;
   for (int i = 0; i < 380 * 2; ++i, t += kDt) {
     const Frame f = m.step(above(1.0, t));
-    if (i < 300) EXPECT_TRUE(f.fault_active) << i;  // ramp 0.3 s + freeze 0.25 s + lost
+    if (i < 300) {
+      EXPECT_TRUE(f.fault_active) << i;  // ramp 0.3 s + freeze 0.25 s + lost
+    }
     if (f.pose && f.fault_active) ++poses_in_episode;
   }
   EXPECT_GT(poses_in_episode, 180);  // ramp + freeze frames are emitted, flagged
@@ -367,6 +371,32 @@ TEST(FailureSignature, SpontaneousDegradeRate) {
   }
   EXPECT_GE(episodes, 4);   // expected ~10 in 600 s (minus time spent in episodes)
   EXPECT_LE(episodes, 18);
+}
+
+TEST(FailureSignature, InjectReportsAcceptance) {
+  // Final review #7: Task 9's InjectFault service must answer `accepted` truthfully, and an
+  // accepted fault must really happen (else a scenario could pass without its fault).
+  SensorModel m{quietConfig(23)};
+  EXPECT_FALSE(m.injectFault(kipa_sim::kFaultDegrade, 0.0, 0.3));  // no frame yet: no 6DOF
+  double t = 0;
+  for (int i = 0; i < 10; ++i, t += kDt) m.step(above(1.0, t));
+  EXPECT_TRUE(m.injectFault(kipa_sim::kFaultDegrade, 0.0, 0.3));
+  EXPECT_FALSE(m.injectFault(kipa_sim::kFaultDegrade, 0.0, 0.3));  // one is already pending
+  EXPECT_TRUE(m.step(above(1.0, t)).fault_active);                  // accepted -> it starts
+  t += kDt;
+  EXPECT_FALSE(m.injectFault(kipa_sim::kFaultDegrade, 0.0, 0.3));  // already degrading
+  EXPECT_TRUE(m.injectFault(kipa_sim::kFaultDropout, 1.0, 0.0));   // a dropout can be forced
+  m.step(above(1.0, t));
+  t += kDt;
+  EXPECT_FALSE(m.injectFault(kipa_sim::kFaultDropout, 0.0, 0.0));   // zero-length dropout
+  EXPECT_FALSE(m.injectFault(kipa_sim::kFaultDropout, -1.0, 0.0));
+  EXPECT_FALSE(m.injectFault(kipa_sim::kFaultDropout, 1.0, -0.1));  // negative jump
+  EXPECT_FALSE(m.injectFault(7, 1.0, 0.0));                          // unknown kind
+  // Out of range (no 6DOF): nothing to degrade, but a dropout is still meaningful.
+  SensorModel far{quietConfig(24)};
+  far.step(above(7.0));
+  EXPECT_FALSE(far.injectFault(kipa_sim::kFaultDegrade, 0.0, 0.0));
+  EXPECT_TRUE(far.injectFault(kipa_sim::kFaultDropout, 0.5, 0.0));
 }
 
 TEST(FailureSignature, Seeded) {

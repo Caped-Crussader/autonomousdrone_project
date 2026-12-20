@@ -125,10 +125,19 @@ void SensorModel::enterLost(double t, double wait_s, bool jump_on_relock, double
   frozen_.reset();
 }
 
-void SensorModel::injectFault(uint8_t kind, double duration_s, double jump_m) {
+bool SensorModel::injectFault(uint8_t kind, double duration_s, double jump_m) {
+  if (pending_kind_ || !(jump_m >= 0.0)) return false;
+  if (kind == kFaultDegrade) {
+    if (mode_ != Mode::Normal || !avail_last_) return false;  // nothing to degrade
+  } else if (kind == kFaultDropout) {
+    if (!(duration_s > 0.0)) return false;
+  } else {
+    return false;
+  }
   pending_kind_ = kind;
   pending_duration_s_ = duration_s;
   pending_jump_m_ = jump_m;
+  return true;
 }
 
 bool SensorModel::visible(const Beacon& b, const Eigen::Isometry3d& T_M_S, double* radial_deg) const {
@@ -199,6 +208,7 @@ Frame SensorModel::step(const Truth& truth) {
     if (b.mapped) mapped_seen.push_back(b.p_M);
   }
   const bool avail = mapped_seen.size() >= 3 && nonCollinear(mapped_seen);
+  avail_last_ = avail;
 
   auto startDegrade = [&](double jump_m) {
     mode_ = Mode::DegradeRamp;

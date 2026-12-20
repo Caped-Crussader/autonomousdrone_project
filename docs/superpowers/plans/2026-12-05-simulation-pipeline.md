@@ -61,11 +61,11 @@ These apply to every task.
 - Descent cone max(0.08, 0.2·h). Search timeout 30 s; bearing lost 0.5 s; recover timeout 3 s, climbing at 0.5 m/s; commit descent 0.35 m/s.
 - Control loop 50 Hz.
 
-**PX4 SITL params** (set via `PX4_PARAM_<NAME>=<value>` environment variables, applied by PX4's rcS at startup)
+**PX4 SITL params** (set via `PX4_PARAM_<NAME>=<value>` environment variables, applied by PX4's rcS at startup — **except `NAV_DLL_ACT`**, see its row)
 
 | Param | Value | Note |
 |---|---|---|
-| `NAV_DLL_ACT` | 0 | Headless runs have no GCS; the x500 airframe sets 2 |
+| `NAV_DLL_ACT` | 0 | Headless runs have no GCS; the x500 airframe sets 2. **Set it after boot** with `px4-param set NAV_DLL_ACT 0`: `PX4_PARAM_NAV_DLL_ACT=0` does *not* take effect (measured 2026-12-20; 0 is the firmware default and the airframe `set-default`s 2). Runtime sets are autosaved to `build/px4_sitl_default/rootfs/parameters.bson`, so `px4-param reset` + `px4-param save` afterwards. |
 | `COM_OBL_RC_ACT` | 5 | |
 | `COM_OF_LOSS_T` | 0.5 | |
 | `COM_RC_OVERRIDE` | 3 | |
@@ -113,7 +113,7 @@ These are the most likely ways the sim misleads the team. Each has a pinned test
 
 **Verified facts this design relies on:**
 - **Gazebo's stock pose topics are too slow.** `/world/<w>/pose/info` and `dynamic_pose/info` publish at only ~49 Hz, so we add `gz-sim-odometry-publisher-system` to the x500 include in our world (~244 Hz).
-- **Odometry is relative to the spawn pose,** in Gazebo FLU/ENU. True world pose = spawn pose ∘ odometry pose.
+- **Odometry is the model frame's absolute world pose** (Gazebo ENU/FLU), *not* relative to the spawn pose. Measured 2026-12-20 with a yawed spawn: `/model/x500_0/odometry` equals the model's `/world/<w>/pose/info` entry. For the x500, `base_link` is 0.24 m above the model frame (`x500_base` has a model-level `<pose>0 0 .24</pose>`), so `T_W_base_link = T_W_model(odom) · Translation(0, 0, 0.24)`.
 - **Our world SDF must declare no world-level `<plugin>`,** so that PX4's `server.config` (IMU, NavSat, AirPressure, Magnetometer, ApplyLinkWrench, etc.) is loaded. The variables come from `~/Code/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh`, which must be sourced before `gz sim`.
 - **Home position:** `PX4_HOME_LAT=15.42734419 PX4_HOME_LON=73.9815321 PX4_HOME_ALT=121` sets the world origin to GEC Goa.
 - **PX4 needs open stdin.** Started from a script without a terminal, PX4's `pxh>` prompt loops on EOF and fills disks (537 MB in 2 min). Always start it as `sleep infinity | make px4_sitl gz_x500 …`.
@@ -340,7 +340,7 @@ class MeasurementGate {
 
 The checks run in this order (the first failure wins):
 1. Staleness (`now - s.t > stale_s`).
-2. Variance (√max var_pos > σ_pos_max, or √max var_att > σ_att_max in rad).
+2. Variance (√max var_pos > σ_pos_max, or √max var_att > σ_att_max in rad, or any non-finite value in the pose; without that, a NaN first sample would initialise the estimator).
 3. Freeze: `freeze_count` consecutive samples with bit-identical `p_MS`. The counter includes the current sample.
 4. Settling: after any gap between consecutive samples > `gap_s`, the next `settle_count` samples that pass checks 1–3 return `RejectSettling`.
 5. Innovation: maha² > chi2 → `RejectInnovation`. After `drift_reinit_count` consecutive `RejectInnovation` (each one passed checks 1–4), the next such sample returns `ReinitEstimator` if `reinit_allowed`, and the counter resets.
@@ -432,7 +432,8 @@ struct FsmConfig { double homing_floor_m=5.0, homing_floor_timeout_s=10.0, commi
   commit_exy_m=0.04, commit_vrel_m_s=0.10, cone_min_m=0.08, cone_slope=0.2, search_timeout_s=30.0,
   bearing_lost_s=0.5, recover_timeout_s=3.0, recover_climb_m_s=0.5, commit_descent_m_s=0.35,
   homing_descent_max_m_s=1.0, track_descent_max_m_s=0.8, track_descent_min_m_s=0.1,
-  kp=1.0, ki=0.1, i_limit=0.5, vrel_max_m_s=2.0, estimate_fresh_s=1.0; };
+  kp=1.0, ki=0.1, i_limit=0.5, vrel_max_m_s=2.0, estimate_fresh_s=1.0,
+  descent_fresh_s=0.06, track_descent_vrel_max_m_s=0.3; };   // last two added by the final review on `sima`
 struct FsmInputs { double t; bool armed; bool offboard_active; bool landed;
   bool sixdof_trusted; bool bearing_fresh; bool estimate_valid; double estimate_age_s;
   Eigen::Vector3d r_N; Eigen::Vector3d v_pad_N; Eigen::Vector3d v_drone_N; double h_sensor; };
@@ -443,7 +444,7 @@ class LandingFsm { public: explicit LandingFsm(FsmConfig c);
 ```
 
 **Transitions** (process.md §8, exactly as listed there):
-- **Mode loss:** from any of SEARCH, HOMING, TRACK or RECOVER, `!offboard_active || !armed` → IDLE. COMMIT keeps going only while `armed`; if Offboard is lost in COMMIT → IDLE as well.
+- **Mode loss:** from any of SEARCH, HOMING, TRACK or RECOVER, `!offboard_active || !armed` → IDLE. COMMIT keeps going only while `armed`; if Offboard is lost in COMMIT → IDLE as well. TOUCHDOWN → IDLE on `!armed` (done) or `!offboard_active` (a pilot taking over after a false `landed` must not get disarm commands).
 - **Engage:** IDLE → SEARCH on `armed && offboard_active`.
 - **From SEARCH:**
   - → TRACK if `sixdof_trusted`;
@@ -454,7 +455,7 @@ class LandingFsm { public: explicit LandingFsm(FsmConfig c);
   - → RECOVER if `!bearing_fresh` for `bearing_lost_s`;
   - → EXIT if `h_sensor <= homing_floor_m + 0.3` for `homing_floor_timeout_s` without `sixdof_trusted`.
 - **From TRACK:**
-  - → COMMIT if `h_sensor <= commit_height_m + 0.02 && |r_N.xy| < commit_exy_m && |v_drone.xy − v_pad.xy| < commit_vrel_m_s`;
+  - → COMMIT if `h_sensor <= commit_height_m + 0.02 && |r_N.xy| < commit_exy_m && |v_drone.xy − v_pad.xy| < commit_vrel_m_s && estimate_age_s <= descent_fresh_s` (COMMIT has no abort, so only on fresh data);
   - → HOMING if `!sixdof_trusted && bearing_fresh`;
   - → RECOVER if neither is trusted.
 - **From COMMIT:** → TOUCHDOWN on `landed`.
@@ -469,7 +470,7 @@ class LandingFsm { public: explicit LandingFsm(FsmConfig c);
 - **TOUCHDOWN:** `Disarm` (repeated each step until `!armed`).
 - **HOMING / TRACK:**
   - Horizontal: `v_xy = v_pad.xy + clamp(kp·e + ki·∫e, ±vrel_max)` with `e = r_N.xy`. The integral is clamped to ±`i_limit` and reset on every state change.
-  - Vertical: `v_z` is positive (descend) only when `|e| < max(cone_min_m, cone_slope·h_sensor)`.
+  - Vertical: `v_z` is positive (descend) only when `|e| < max(cone_min_m, cone_slope·h_sensor)` and `estimate_age_s <= descent_fresh_s` (fresh data, not merely `sixdof_trusted`, which lingers for `lost_s`). In TRACK, also only while `|v_drone.xy − v_pad.xy| < track_descent_vrel_max_m_s` (process.md §8).
     - HOMING: `v_z = min(homing_descent_max, 0.3·(h − floor) + 0.2)` while `h > floor`.
     - TRACK: `v_z = clamp(0.5·(h − commit), track_min, track_max)` while `h > commit + 0.02`.
     - Otherwise `v_z = 0`.
@@ -487,6 +488,7 @@ class LandingFsm { public: explicit LandingFsm(FsmConfig c);
   - `Fsm.RecoverTimeout`: RECOVER for 3.1 s with no signal → EXIT.
   - `Fsm.MovingPadFeedForward`: TRACK with e = 0 and `v_pad = (0, 2, 0)` → `v_N.y == 2.0`.
   - `Fsm.TouchdownDisarms`: COMMIT with `landed=true` → TOUCHDOWN emitting `Disarm`.
+  - Added by the final review on `sima`: `Fsm.NoDescentOnStaleEstimateWhileStillTrusted`, `Fsm.TrackHoldsAltitudeWhileDrifting`, `Fsm.NoCommitOnStaleEstimate`, and TOUCHDOWN in `Fsm.ModeLossFromEveryActiveState`.
 - [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS.**
 - [ ] **Step 5: Commit** — `git commit -m "landing_core: landing FSM and control law"`
 
@@ -506,6 +508,7 @@ struct SensorModelConfig {
   double hp_min_m=0.40, hp_max_m=21.1, outdoor_scale_1668=0.80, hp_emit_deg=65;
   double frame_rate_hz=380.0, latency_s=1.0/380.0;
   double bias_tau_s=0.5, jitter_pos_m=0.0005, att_bias_deg=0.4, att_jitter_deg=0.01, angle_noise_rad=0.0007;
+  double pos_bias_scale=1.0;   // 0 = no position bias (noise-off tests)
   double relocalize_s=3.0, degrade_rate_per_s=1.0/60.0; uint32_t seed=1; };
 // Position bias sigma vs sensor-to-map-origin distance d (fit to the indoor log):
 double biasSigmaPos(double d_m);            // max(0.007, 0.0125 * d_m)
@@ -518,7 +521,7 @@ class SensorModel {
  public:
   explicit SensorModel(SensorModelConfig c);
   Frame step(const Truth& truth);                 // one sensor frame
-  void injectFault(uint8_t kind, double duration_s, double jump_m);  // falcon_interfaces InjectFault kinds
+  bool injectFault(uint8_t kind, double duration_s, double jump_m);  // InjectFault kinds; returns `accepted` (DEGRADE only while NORMAL with 6DOF; DROPOUT needs duration_s > 0)
   bool visible(const Beacon& b, const Eigen::Isometry3d& T_M_S, double* radial_deg = nullptr) const;
   static bool nonCollinear(const std::vector<Eigen::Vector3d>& pts);   // some triple with triangle area > 0.01 m^2
 };
@@ -536,7 +539,7 @@ class SensorModel {
 2. **Relative angles.** Every visible beacon gets `xa, za` + N(0, angle_noise). Intensity = `min(150, 20/d²)` and width = `0.06/d` (×80 for 1668). These are cosmetic only.
 3. **6DOF.**
    - Available iff ≥ 3 mapped beacons are visible and `nonCollinear`.
-   - Position = truth + bias + jitter. Bias is an Ornstein–Uhlenbeck process per axis with σ = `biasSigmaPos(d)` and τ = `bias_tau_s`; jitter is white with σ = `jitter_pos_m`.
+   - Position = truth + bias + jitter. Bias is a *smooth* process per axis: an Ornstein–Uhlenbeck process with τ = `bias_tau_s` followed by a first-order lag with the same τ, scaled ×√2 so its stationary σ is `biasSigmaPos(d)`. `jitter_pos_m` is the std of the output's **second difference** (how fact-check C3 measured jitter), so the white jitter σ is `jitter_pos_m / √6`. A plain OU bias gives a ~1.8 mm second difference and fails `Noise.JitterSmall` (sima worklog, Task 7 ruling 1).
    - Attitude uses the same structure with `att_bias_deg` and `att_jitter_deg`.
    - Reported variance: `var = biasSigmaPos(d)²`, quantized down to a multiple of 2⁻¹⁶. Attitude: `var = (att_bias_deg in rad)²`, quantized.
 4. **Failure signature** (a state machine inside the model):
@@ -626,15 +629,15 @@ class SensorModel {
 
   Run: `ros2_ws/src/kipa_sim/scripts/start_world.sh ros2_ws/src/kipa_sim/worlds/kipa_landing.sdf.in & sleep 8; gz topic -l | grep -E 'kipa_landing/clock|x500_0/odometry|imu'`
 
-  Expected: three matching lines (clock, odometry, imu). The imu line proves PX4's server.config loaded.
+  Expected: lines for clock, odometry and imu (four lines: the odometry publisher also advertises `odometry_with_covariance`). The imu line proves PX4's server.config loaded.
 - [ ] **Step 3: Verify PX4 attaches.** In a second terminal:
 
   ```bash
   cd ~/Code/PX4-Autopilot && PX4_GZ_MODEL_NAME=x500_0 PX4_HOME_LAT=15.42734419 PX4_HOME_LON=73.9815321 PX4_HOME_ALT=121 \
-    PX4_PARAM_NAV_DLL_ACT=0 make px4_sitl gz_x500
+    make px4_sitl gz_x500
   ```
 
-  Expected: `gazebo already running world: kipa_landing`, then `PX4_GZ_MODEL_NAME set, PX4 will attach to existing model`, then `home set` within ~20 s. At `pxh>`, `commander takeoff` climbs, and `commander land` lands. The pad is visible in the GUI.
+  Expected: `gazebo already running world: kipa_landing`, then `PX4_GZ_MODEL_NAME set, PX4 will attach to existing model`, then `home set` within ~20 s. Without QGC connected, first `param set NAV_DLL_ACT 0` at `pxh>` (the env var does not work for this param; `param reset NAV_DLL_ACT` + `param save` afterwards). At `pxh>`, `commander takeoff` climbs, and `commander land` lands. Headless, the same commands work from `build/px4_sitl_default/rootfs/` as `../bin/px4-commander takeoff` etc. The pad is visible in the GUI.
 - [ ] **Step 4: Measure the odometry rate.** `timeout 5 gz topic -e -t /model/x500_0/odometry | grep -c '^header'` → ≥ 1150 (≈ 230+ Hz).
 - [ ] **Step 5: Commit** — `git commit -m "kipa_sim: pad model, landing world, start script"`
 
@@ -651,7 +654,7 @@ class SensorModel {
   - optional `/model/landing_pad/odometry` → `/sim/truth/pad_odom`.
 - **`fake_kipa_node` parameters:**
   - `use_sim_time: true`
-  - `drone_spawn_pose: [x,y,z,r,p,y]`
+  - `base_link_in_model: [0, 0, 0.24]` (x500: `base_link` above the model frame that odometry reports; replaces the former `drone_spawn_pose`)
   - `pad_pose: [x,y,z,r,p,y]`
   - `pad_moving: false`
   - `mount_t_BS: [0,0,0.127]`
@@ -664,18 +667,18 @@ class SensorModel {
   - `/falcon/heartbeat` at 1 Hz, reliable;
   - `/falcon/status`, reliable: "Lost tracking, attempting to relocalize" and "Locked on position" on transitions;
   - `/kipa_sim/fault_active` (`std_msgs/Bool`).
-- **Service:** `/kipa_sim/inject_fault` (`falcon_interfaces/srv/InjectFault`).
+- **Service:** `/kipa_sim/inject_fault` (`falcon_interfaces/srv/InjectFault`). `accepted` = the return value of `SensorModel::injectFault()`. The node `static_assert`s that `kipa_sim::kFaultDegrade`/`kFaultDropout` equal the generated `InjectFault::Request::DEGRADE`/`DROPOUT`.
 - **Timing** (decided):
   - On each drone odometry message at sim time `t_k`, generate every sensor frame whose time lies in `(t_{k−1}, t_k]` on the 1/380 grid.
   - For each frame, interpolate the truth pose at `t_f − latency_s` between the last two odometry samples (lerp / slerp).
   - Stamp the frame `t_f`.
-- **World pose:** `T_W_body = spawn_pose ∘ odom_pose`. Odometry is relative to the spawn pose (verified). Pad: `pad_pose`, or `pad_pose ∘ pad_odom` if moving.
+- **World pose:** `T_W_body = T_W_model(odom) · Translation(base_link_in_model)`. Odometry is the model frame's absolute world pose, *not* spawn-relative (measured 2026-12-20; see "Verified facts"). Pad: `pad_pose` (for `kipa_pad`, `pad_link` is the model frame), or the pad odometry if moving (check the platform's model-to-pad offset the same way in Task 13). Add a unit test for this odom → `T_W_body` adapter: `RoundTrip.*` starts from `T_W_body`, so it does not cover it.
 
 - [ ] **Step 1: Implement the node and the launch file.** The launch file starts `ros_gz_bridge` with `bridge.yaml` plus `fake_kipa_node`, with params from the args.
 - [ ] **Step 2: Open-loop checks.** Run them with the world, PX4 and the launch running; fly with `commander takeoff` and QGC.
   - **Static hover about 1 m over the pad:**
     - `ros2 topic hz /falcon/pose6dof` → 375–385 Hz.
-    - `/falcon/pose6dof` `y` ≈ −(z_base − 0.127 − 0.04) within 0.05 m, where `z_base` = drone base_link height above ground (from `/sim/truth/drone_odom` + spawn z); 0.04 = pad top.
+    - `/falcon/pose6dof` `y` ≈ −(z_base − 0.127 − 0.04) within 0.05 m, where `z_base` = drone base_link height above ground (= `/sim/truth/drone_odom` z + 0.24, because odometry reports the model frame); 0.04 = pad top.
   - **Sign:** fly 1 m north of the pad → `/falcon/pose6dof` `z` ≈ +1 (z_M = north; the sensor is north of the pad). Fly 1 m east → `x` ≈ +1.
   - **Altitude sweep:** with `commander takeoff` at `MIS_TAKEOFF_ALT=8`, pose output stops above ~5.8 m sensor height, and `/falcon/relative_angles` still contains id 1668.
 - [ ] **Step 3: Add CSV-only mode to `tools/falcon_log_analysis/run_all.sh`.**
@@ -736,7 +739,7 @@ Steps:
   - `Px4Io.SetModeHoldParams`: `command == 176`, params (1, 4, 3), `from_external` true.
 - [ ] **Step 2: FAIL → implement → PASS.**
 - [ ] **Step 3: Manual SITL check.**
-  - Run the world, PX4 (with the sim `PX4_PARAM_*` from Global Constraints), `MicroXRCEAgent udp4 -p 8888`, `fake_kipa.launch.py`, and `ros2 run landing_offboard landing_offboard_node --ros-args --params-file .../landing.yaml -p use_sim_time:=true`.
+  - Run the world, PX4 (with the sim `PX4_PARAM_*` from Global Constraints, and `NAV_DLL_ACT` set at runtime as its row says), `MicroXRCEAgent udp4 -p 8888`, `fake_kipa.launch.py`, and `ros2 run landing_offboard landing_offboard_node --ros-args --params-file .../landing.yaml -p use_sim_time:=true`.
   - In QGC: take off to 10 m and switch to Offboard.
 
   Expected: `/landing/state` goes IDLE → SEARCH → HOMING or TRACK → … → COMMIT → TOUCHDOWN, and the drone lands on the pad and disarms. Switching QGC to Position mid-descent → state IDLE, and the drone holds.
@@ -751,10 +754,12 @@ Steps:
 
 **Interfaces:**
 - **`landing.yaml`:** every threshold from Global Constraints under the `landing_offboard_node` and `fake_kipa_node` keys.
-- **`sim.launch.py` args:** `pad_pose`, `drone_spawn_pose`, `pad_moving`, `csv_dir`, `fault_schedule`. It starts the bridge, `fake_kipa_node`, `landing_offboard_node` (all `use_sim_time:=true`) and `MicroXRCEAgent udp4 -p 8888` (ExecuteProcess).
+- **`sim.launch.py` args:** `pad_pose`, `pad_moving`, `csv_dir`, `fault_schedule`. (`drone_spawn_pose` is only for `start_world.sh`: the fake uses absolute odometry.) It starts the bridge, `fake_kipa_node`, `landing_offboard_node` (all `use_sim_time:=true`) and `MicroXRCEAgent udp4 -p 8888` (ExecuteProcess).
 - **`start_px4.sh [--headless]`:**
   - Sources `env.sh` and exports the sim `PX4_PARAM_*` values, `PX4_GZ_MODEL_NAME=x500_0` and the `PX4_HOME_*` values.
   - Runs `sleep infinity | make -C $PX4_DIR px4_sitl gz_x500` (`HEADLESS=1` if `--headless`).
+  - After `home set`, sets `NAV_DLL_ACT 0` with `px4-param set` and checks it with `px4-param show` (the env var does not work for it). On exit it `px4-param reset`s what it set and runs `px4-param save`, because runtime sets are autosaved into PX4's `parameters.bson`.
+  - Commit it executable: `git update-index --chmod=+x` (this repo has `core.filemode=false`).
 
 - [ ] **Step 1: Write the files.**
 - [ ] **Step 2: Verify.** Run three terminals: `start_world.sh … --gui`, `start_px4.sh` and `ros2 launch landing_bringup sim.launch.py`. Then in QGC take off to 10 m and switch to Offboard.
@@ -777,7 +782,7 @@ Steps:
   - `fault_schedule`
   - `gust: {start_s, duration_s, force_n: [fx,fy,fz]}`
   - `kill_node_at_s`
-  - `px4_params: {NAME: value}`
+  - `px4_params: {NAME: value}` (applied like `start_px4.sh`: a value equal to the firmware default must be set at runtime, not via `PX4_PARAM_*`)
   - `sensor_overrides: {...}` (e.g. S5c sets `outdoor_scale: 0.4`, so 6DOF never locks above the 5 m floor)
 - **`test_pilot.py`** (rclpy): wait for `home set`-equivalent (local position `xy_valid`) → send arm (400, p1=1) → `VEHICLE_CMD_NAV_TAKEOFF` (22) and wait until altitude ≥ `takeoff_alt_m − 0.5` → `DO_SET_MODE` Offboard (176, p1=1, p2=6). All with `timestamp=0`.
 - **`landing_monitor.py`** (rclpy, sim time):

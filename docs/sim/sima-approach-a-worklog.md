@@ -20,8 +20,13 @@ and the Gazebo world. The Offboard node itself is Task 10.
 | `superpowers:executing-plans` | Running the plan task by task in one session, with a progress ledger and a "ruling" for every deviation from the plan. |
 | `superpowers:test-driven-development` | Every C++ task: write the gtests first, build, **watch them fail**, then implement until they pass. |
 | `superpowers:verification-before-completion` | No task is marked done without the test command's real output. |
-| advisor (a second model reviewing my transcript) | Consulted before starting; it flagged the git-staging trap, the `colcon test` exit-code trap, and the jitter conflict in Task 7. |
-| `feature-dev:code-reviewer` (plugin agent) | Planned for the final whole-branch review after Task 8. |
+| advisor (a second model reviewing my transcript) | Consulted before starting, where it flagged the git-staging trap, the `colcon test` exit-code trap and the jitter conflict in Task 7. Consulted again before finishing, where it found the stale-data COMMIT entry (fixed in `ceda378`). |
+| `superpowers:systematic-debugging` | Task 5's failing `MovingPadTracksVelocity`: a Monte-Carlo run over 300 seeds before any change showed the filter is consistent and the plan's tolerance is the problem. |
+| `feature-dev:code-reviewer` (plugin agent, Opus) | The final whole-branch review: 7 important findings, 7 minor. See "Final review". |
+| `superpowers:receiving-code-review` | Verifying each review claim against the code before fixing it. |
+| `security-guidance` (plugin hook) | Flagged `start_world.sh`'s predictable `/tmp` fallback, fixed in `9cd4f41`. It also warned about stdlib XML parsing in `test_world_assets.py`, which does not apply to our own repo files. |
+| `claude-md-management:revise-claude-md` | Updating `CLAUDE.md` (git-ignored, local only) with this session's findings. |
+| `superpowers:finishing-a-development-branch` | Presenting the merge / PR / keep options at the end. Nothing pushed or merged. |
 | `distrobox enter px4 -- bash -c '…'` | Every build/test/sim command runs inside the Ubuntu 24.04 container. Each entry costs ~10 s, so I chain build + test + result in one call. |
 
 The progress ledger lives in `.superpowers/sdd/2026-12-05-simulation-pipeline/progress.md`
@@ -552,12 +557,13 @@ runtime in the future should `param reset` + `param save` on exit.
 | 4 | **TOUCHDOWN ignored Offboard loss** and kept sending `Disarm` to a pilot who had taken over ✔ (reverses Task 6 ruling 6) | TOUCHDOWN → IDLE on `!armed \|\| !offboard_active` | `Fsm.ModeLossFromEveryActiveState` (+TOUCHDOWN) | `887b4d9` |
 | 2 | **Descent continued for up to 0.3 s on rejected data.** `sixdof_trusted` lingers for `lost_s` after the last accepted sample, e.g. during a DEGRADE variance ramp: ~0.24 m at 0.8 m/s, against S3's 0.10 m limit ✔ | new `descent_fresh_s` = 0.06 s: HOMING/TRACK descend only while the estimate is that fresh | `Fsm.NoDescentOnStaleEstimateWhileStillTrusted` | `887b4d9` |
 | 3 | **TRACK descended while drifting.** process.md §8 says "and while \|v_rel_xy\| is small" ✔ (reverses Task 6 ruling 9) | new `track_descent_vrel_max_m_s` = 0.3 | `Fsm.TrackHoldsAltitudeWhileDrifting` | `887b4d9` |
+| 8 | **TRACK→COMMIT accepted an estimate up to 1.0 s old** (found by the advisor, same area as #2). COMMIT has no abort, and S3 does not measure descent *inside* COMMIT (plan line 793), so nothing downstream would catch it | the COMMIT entry also requires `estimate_age_s ≤ descent_fresh_s` | `Fsm.NoCommitOnStaleEstimate` | `ceda378` |
 | 7 | **`injectFault()` returned void** and silently dropped faults, so Task 9 couldn't answer `accepted` and a scenario could pass with no fault ✔ | returns `bool`. DEGRADE only while NORMAL with 6DOF; DROPOUT needs `duration_s > 0`; `jump_m ≥ 0`; nothing pending; unknown kinds refused | `FailureSignature.InjectReportsAcceptance` (RED = compile error, void→bool) | `ded9e7e` |
 | 6 | **`env.sh` silently misconfigured under zsh**, your shell. Reproduced: `KIPA_WS=/tmp`, `KIPA_REPO=/`, no ROS, return code 0 ✔ | finds its own path in bash and zsh, sources `setup.bash` or `setup.zsh` to match, refuses `sh` with a message | `ros2_ws/tests/test_env.sh`: 8 fails → pass | `6e7b6c1` |
 | (declined #1) | The reviewer set aside "NaN inputs" as the wrapper's job. I traced it: **the gate accepted a NaN/Inf position as the very first sample** (no estimator yet, so no innovation check), which would initialise the Kalman filter with NaN | the gate rejects any non-finite position or attitude | `Gate.RejectsNonFiniteSample`: 3 Accepts → pass | `7e6b069` |
 | hygiene | 3 compiler warnings in my own test code (dangling `else`; a GCC 13 Eigen false positive). They showed only in RED builds, whose output I had filtered | fixed. A **clean rebuild of both packages now has 0 warnings** | — | `ded9e7e`, `7e6b069` |
 
-**Suites after the fixes:** `landing_core` **75/75**, `kipa_sim` **36/36**, `tests/test_env.sh` OK, and the Task 1 check is still `1`.
+**Suites after the fixes:** `landing_core` **76/76**, `kipa_sim` **36/36**, `tests/test_env.sh` OK, the Task 1 check is still `1`, and 0 compiler warnings.
 
 ### ⚠ Decision needed from you before Task 10 (finding #1, not fixed in code)
 
@@ -623,13 +629,14 @@ I did not fix these; you decide.
    - `static_assert(kipa_sim::kFaultDegrade == InjectFault::Request::DEGRADE)` (and the same for DROPOUT).
    - Pass `truth.t = t_frame − latency_s`, because `Frame.t` adds the latency back.
    - Answer `accepted` with `injectFault()`'s result.
-3. **Task 11 `start_px4.sh`:**
+3. **Task 10 `landing.yaml` must carry the new FSM fields** `descent_fresh_s` (0.06) and `track_descent_vrel_max_m_s` (0.3). The final review added them, and neither the plan nor process.md lists them yet.
+4. **Task 11 `start_px4.sh`:**
    - Set `NAV_DLL_ACT` at runtime and verify it (the Task 8 finding).
    - Run against an isolated or reset `parameters.bson`, because runtime `param set` autosaves into `~/Code/PX4-Autopilot`.
    - Commit the script with `git update-index --chmod=+x`.
-4. **After a 3 s gap, the χ² gate does not catch a relock jump.** With the plan's Q, σ_r grows to ~0.18 m per axis over the gap, so a 0.355 m jump has maha² ≈ 4 < 11.345. The 20-sample settle (53 ms) is then the only defence. Check this explicitly in S3.
-5. **1668 bearings at 380 Hz** will pull the filter toward 1668, which is 0.29 m off the pad centre. Correct for the offset with the pad heading, or decimate the bearings or inflate their covariance.
-6. **Fidelity:** the real log's other two relock episodes (13 cm jumps) may have had no 3 s gap. The fake's DEGRADE always ends in LOST, so check the log and add a "jump without gap" variant if needed.
+5. **After a 3 s gap, the χ² gate does not catch a relock jump.** With the plan's Q, σ_r grows to ~0.18 m per axis over the gap, so a 0.355 m jump has maha² ≈ 4 < 11.345. The 20-sample settle (53 ms) is then the only defence. Check this explicitly in S3.
+6. **1668 bearings at 380 Hz** will pull the filter toward 1668, which is 0.29 m off the pad centre. Correct for the offset with the pad heading, or decimate the bearings or inflate their covariance.
+7. **Fidelity:** the real log's other two relock episodes (13 cm jumps) may have had no 3 s gap. The fake's DEGRADE always ends in LOST, so check the log and add a "jump without gap" variant if needed.
 
 **Also harmless, but you'll see it:**
 - `colcon build` prints a `colcon-override-check` warning about `landing_core`. That happens because `env.sh` sources `ros2_ws/install/setup.bash`, so colcon sees the workspace's own previous install as an underlay while it rebuilds. It is safe in this setup.

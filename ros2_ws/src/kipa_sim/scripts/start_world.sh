@@ -12,7 +12,8 @@
 #   cd ~/Code/PX4-Autopilot && PX4_GZ_MODEL_NAME=x500_0 make px4_sitl gz_x500
 # PX4 prints "gazebo already running world: kipa_landing" and attaches.
 #
-# The rendered world goes to $XDG_RUNTIME_DIR/kipa_worlds/<name>.sdf.
+# The rendered world goes to $XDG_RUNTIME_DIR/kipa_worlds/<name>.sdf (private, per user), or,
+# if XDG_RUNTIME_DIR is unusable, to a fresh private mktemp dir that is removed on exit.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"  # resolves --symlink-install links
@@ -48,8 +49,23 @@ set -u
 NAME="$(basename "${TEMPLATE}")"
 NAME="${NAME%.in}"
 NAME="${NAME%.sdf}"
-OUT_DIR="${XDG_RUNTIME_DIR:-/tmp}/kipa_worlds"
-mkdir -p "${OUT_DIR}"
+# Where the rendered world goes: the per-user runtime dir (private, mode 0700) when it is
+# usable, otherwise a fresh private temp dir that is removed on exit. Never a predictable
+# shared path such as /tmp/kipa_worlds, which another local user could pre-create.
+GUI_PID=""
+CLEANUP_DIR=""
+cleanup() {
+  if [ -n "${GUI_PID}" ]; then kill "${GUI_PID}" 2>/dev/null || true; fi
+  if [ -n "${CLEANUP_DIR}" ]; then rm -rf "${CLEANUP_DIR}"; fi
+}
+trap cleanup EXIT
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ] && [ -O "${XDG_RUNTIME_DIR}" ]; then
+  OUT_DIR="${XDG_RUNTIME_DIR}/kipa_worlds"
+  mkdir -p -m 700 "${OUT_DIR}"
+else
+  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kipa_worlds.XXXXXX")"
+  CLEANUP_DIR="${OUT_DIR}"
+fi
 OUT="${OUT_DIR}/${NAME}.sdf"
 sed -e "s|@PAD_POSE@|${PAD_POSE}|g" -e "s|@DRONE_POSE@|${DRONE_POSE}|g" "${TEMPLATE}" > "${OUT}"
 if grep -q '@[A-Z_]*@' "${OUT}"; then
@@ -62,6 +78,5 @@ echo "start_world.sh: pad '${PAD_POSE}', drone '${DRONE_POSE}'"
 if [ "${GUI}" = 1 ]; then
   gz sim -g >/dev/null 2>&1 &
   GUI_PID=$!
-  trap 'kill ${GUI_PID} 2>/dev/null || true' EXIT
 fi
 gz sim --verbose="${GZ_VERBOSE:-1}" -r -s "${OUT}"

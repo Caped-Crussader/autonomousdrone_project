@@ -5,7 +5,7 @@ The task-by-task build guide is
 [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../docs/superpowers/plans/2026-12-05-simulation-pipeline.md);
 the design it implements is [`process.md`](../process.md).
 
-Everything here runs **inside the `px4` distrobox** (`distrobox enter px4`), in bash.
+Everything here runs **inside the `px4` distrobox** (`distrobox enter px4`), in bash or zsh.
 
 ## Environment
 
@@ -18,6 +18,9 @@ variables (`~/Code/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh`) and t
 workspace's `install/setup.bash` if it exists. It also appends
 `ros2_ws/src/kipa_sim/models` to `GZ_SIM_RESOURCE_PATH`.
 Override the locations with `PX4_DIR=...` / `WS_PX4=...` before sourcing.
+It picks `setup.bash` or `setup.zsh` to match your shell, and refuses other shells
+(a POSIX `sh` cannot tell a sourced file its own path). Check it with
+`bash ros2_ws/tests/test_env.sh`.
 Re-source it after every build so new packages are found.
 
 ## Build

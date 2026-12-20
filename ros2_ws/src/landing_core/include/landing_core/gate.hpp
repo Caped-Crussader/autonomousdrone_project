@@ -3,7 +3,7 @@
 // Pose6Dof.valid is always true, so the gate never looks at it. Checks run in this
 // order; the first failure wins:
 //   1. Staleness   now - s.t > stale_s                                   -> RejectStale
-//   2. Variance    sqrt(max var_pos) > sigma_pos_max_m, or
+//   2. Variance    sqrt(max var_pos) > max(sigma_pos_max_m, sigma_pos_rel_per_m*|p_MS|), or
 //                  sqrt(max var_att) > sigma_att_max_deg (in rad), or
 //                  any non-finite variance, position or attitude value  -> RejectVariance
 //   3. Freeze      freeze_count consecutive bit-identical p_MS
@@ -25,6 +25,10 @@ namespace landing_core {
 struct GateConfig {
   double stale_s = 0.030;
   double sigma_pos_max_m = 0.05;
+  // Position-variance limit = max(sigma_pos_max_m, sigma_pos_rel_per_m * |p_MS|).
+  // 0 = the fixed limit of process.md §6. Sim starting value 0.03 (sima worklog,
+  // "sigma gate vs homing floor"); pending team sign-off and the §9 outdoor sweep.
+  double sigma_pos_rel_per_m = 0.0;
   double sigma_att_max_deg = 2.0;
   int freeze_count = 3;
   int settle_count = 20;

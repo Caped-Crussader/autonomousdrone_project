@@ -1,6 +1,7 @@
 // landing_core gate — see gate.hpp for the check order (process.md §6).
 #include "landing_core/gate.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace landing_core {
@@ -61,7 +62,9 @@ Verdict MeasurementGate::evaluate(const PoseSample& s, double now, std::optional
   // 2. Variance.
   const double sigma_pos = std::sqrt(s.var_pos.maxCoeff());
   const double sigma_att = std::sqrt(s.var_att.maxCoeff());
-  if (!(sigma_pos <= c_.sigma_pos_max_m) || !(sigma_att <= c_.sigma_att_max_deg * M_PI / 180.0)) {
+  // Healthy sigma grows with distance, so the limit may scale with it (0 = fixed limit).
+  const double sigma_pos_limit = std::max(c_.sigma_pos_max_m, c_.sigma_pos_rel_per_m * s.p_MS.norm());
+  if (!(sigma_pos <= sigma_pos_limit) || !(sigma_att <= c_.sigma_att_max_deg * M_PI / 180.0)) {
     return reject(Verdict::RejectVariance);  // the negated form also rejects NaN
   }
   // A non-finite position or attitude has no usable accuracy either. Without this, a NaN

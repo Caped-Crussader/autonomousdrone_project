@@ -9,6 +9,7 @@
 
 #include "kipa_sim/sensor_model.hpp"
 #include "landing_core/frames.hpp"
+#include "landing_core/gate.hpp"
 
 namespace {
 
@@ -147,4 +148,38 @@ TEST(RoundTrip, BearingPointsAtHomingBeacon) {
     }
   }
   EXPECT_GE(checked, 50);
+}
+
+TEST(FakeThroughGate, HomingFloorNeedsScaledGate) {
+  // Final review #1: at the 5 m homing floor the fake's healthy poses (sigma 6.25 cm) never
+  // pass a fixed 5 cm gate, so HOMING could never reach TRACK. With
+  // sigma_pos_rel_per_m = 0.03 (limit 15 cm at 5 m) they pass.
+  auto acceptedFraction = [](double rel) {
+    kipa_sim::SensorModelConfig c;
+    c.degrade_rate_per_s = 0.0;
+    kipa_sim::SensorModel model{c};
+    landing_core::GateConfig gc;
+    gc.sigma_pos_rel_per_m = rel;
+    landing_core::MeasurementGate gate{gc};
+    int n = 0, accepted = 0;
+    for (int i = 0; i < 380; ++i) {
+      kipa_sim::Truth tr;
+      tr.t = i / 380.0;
+      tr.T_M_S.translation() = Eigen::Vector3d(0, -5.0, 0);  // 5 m above the pad, looking down
+      const kipa_sim::Frame f = model.step(tr);
+      if (!f.pose) continue;
+      ++n;
+      landing_core::PoseSample s;
+      s.t = f.t;
+      s.p_MS = f.pose->p;
+      s.q_MS = f.pose->q;
+      s.var_pos = f.pose->var_pos;
+      s.var_att = f.pose->var_att;
+      accepted += gate.evaluate(s, f.t, std::nullopt, true) == landing_core::Verdict::Accept;
+    }
+    EXPECT_GT(n, 370) << "the fake should produce a pose almost every frame at 5 m";
+    return n > 0 ? static_cast<double>(accepted) / n : 0.0;
+  };
+  EXPECT_EQ(acceptedFraction(0.0), 0.0);
+  EXPECT_GE(acceptedFraction(0.03), 0.99);
 }

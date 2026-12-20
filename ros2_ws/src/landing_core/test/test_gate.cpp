@@ -71,6 +71,49 @@ TEST(Gate, RejectsHighVariance) {
   }
 }
 
+TEST(Gate, DistanceScaledVarianceThreshold) {
+  // Healthy sigma grows with distance (real log: worst axis 0.8 cm at 0.8 m, 3.3 cm at 2.4 m),
+  // so the position-variance limit may scale with it:
+  //   limit = max(sigma_pos_max_m, sigma_pos_rel_per_m * |p_MS|)
+  // (sima worklog, "sigma gate vs homing floor").
+  auto at = [](int i, double d, double sigma) {
+    PoseSample s = nominal(i, i * kDt, sigma);
+    s.p_MS = Eigen::Vector3d(0.001 * std::sin(0.7 * i), -d, 0.0005 * std::cos(1.3 * i));
+    return s;
+  };
+  {
+    // Default 0: the fixed 5 cm limit of process.md §6, unchanged. The fake's healthy
+    // 6.25 cm at the 5 m homing floor is rejected.
+    MeasurementGate g{GateConfig{}};
+    EXPECT_EQ(g.config().sigma_pos_rel_per_m, 0.0);
+    const PoseSample s = at(0, 5.0, 0.0625);
+    EXPECT_EQ(g.evaluate(s, s.t, std::nullopt, true), Verdict::RejectVariance);
+  }
+  GateConfig cfg;
+  cfg.sigma_pos_rel_per_m = 0.03;
+  {
+    MeasurementGate g{cfg};  // at 5 m the limit is 15 cm
+    const PoseSample a = at(0, 5.0, 0.0625);
+    EXPECT_EQ(g.evaluate(a, a.t, std::nullopt, true), Verdict::Accept);
+    const PoseSample b = at(1, 5.0, 0.16);
+    EXPECT_EQ(g.evaluate(b, b.t, std::nullopt, true), Verdict::RejectVariance);
+  }
+  {
+    // Near the ground the 5 cm floor of the limit still applies (0.03 * 1 m = 3 cm < 5 cm).
+    MeasurementGate g{cfg};
+    const PoseSample a = at(0, 1.0, 0.04);
+    EXPECT_EQ(g.evaluate(a, a.t, std::nullopt, true), Verdict::Accept);
+    const PoseSample b = at(1, 1.0, 0.06);
+    EXPECT_EQ(g.evaluate(b, b.t, std::nullopt, true), Verdict::RejectVariance);
+  }
+  {
+    // The real failures (peak 15–89 cm at 1.9–2.8 m) are still rejected: at 2.8 m the limit is 8.4 cm.
+    MeasurementGate g{cfg};
+    const PoseSample s = at(0, 2.8, 0.15);
+    EXPECT_EQ(g.evaluate(s, s.t, std::nullopt, true), Verdict::RejectVariance);
+  }
+}
+
 TEST(Gate, RejectsNonFiniteSample) {
   // A NaN/Inf position or attitude must never be accepted, in particular not as the first
   // sample (estimator uninitialised -> no innovation check), which would initialise the

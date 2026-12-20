@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <optional>
 
 #include "landing_core/gate.hpp"
@@ -67,6 +68,42 @@ TEST(Gate, RejectsHighVariance) {
     PoseSample s = nominal(0, 0.0);
     s.var_att.y() = std::pow(2.1 * kDeg, 2);
     EXPECT_EQ(g.evaluate(s, s.t, 1.0, true), Verdict::RejectVariance);
+  }
+}
+
+TEST(Gate, RejectsNonFiniteSample) {
+  // A NaN/Inf position or attitude must never be accepted, in particular not as the first
+  // sample (estimator uninitialised -> no innovation check), which would initialise the
+  // Kalman filter with NaN.
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  {
+    MeasurementGate g{GateConfig{}};
+    PoseSample s = nominal(0, 0.0);
+    s.p_MS.x() = nan;
+    EXPECT_EQ(g.evaluate(s, s.t, std::nullopt, true), Verdict::RejectVariance);
+    EXPECT_FALSE(g.sixdofTrusted(s.t));
+  }
+  {
+    MeasurementGate g{GateConfig{}};
+    PoseSample s = nominal(0, 0.0);
+    s.p_MS.z() = inf;
+    EXPECT_EQ(g.evaluate(s, s.t, std::nullopt, true), Verdict::RejectVariance);
+  }
+  {
+    MeasurementGate g{GateConfig{}};
+    PoseSample s = nominal(0, 0.0);
+    s.q_MS = Eigen::Quaterniond(nan, 0, 0, 0);
+    EXPECT_EQ(g.evaluate(s, s.t, std::nullopt, true), Verdict::RejectVariance);
+  }
+  {
+    // After a bad sample, a good one is accepted normally.
+    MeasurementGate g{GateConfig{}};
+    PoseSample bad = nominal(0, 0.0);
+    bad.p_MS.y() = nan;
+    g.evaluate(bad, bad.t, std::nullopt, true);
+    const PoseSample good = nominal(1, kDt);
+    EXPECT_EQ(g.evaluate(good, good.t, std::nullopt, true), Verdict::Accept);
   }
 }
 
@@ -184,7 +221,9 @@ TEST(Gate, RealFailureSignature) {
   for (int k = 0; k < 200; ++k, ++i, t += kDt) {
     const double sigma = 0.01 + (0.89 - 0.01) * k / 199.0;
     const Verdict v = g.evaluate(nominal(i, t, sigma), t, 1.0, true);
-    if (sigma > cfg.sigma_pos_max_m) EXPECT_NE(v, Verdict::Accept) << "ramp sample " << k << " sigma " << sigma;
+    if (sigma > cfg.sigma_pos_max_m) {
+      EXPECT_NE(v, Verdict::Accept) << "ramp sample " << k << " sigma " << sigma;
+    }
   }
   // 2) 97 frozen samples (bit-identical position, sigma still 89 cm).
   PoseSample frozen = nominal(i, t, 0.89);

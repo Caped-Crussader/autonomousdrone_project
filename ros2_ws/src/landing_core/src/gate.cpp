@@ -64,6 +64,9 @@ Verdict MeasurementGate::evaluate(const PoseSample& s, double now, std::optional
   if (!(sigma_pos <= c_.sigma_pos_max_m) || !(sigma_att <= c_.sigma_att_max_deg * M_PI / 180.0)) {
     return reject(Verdict::RejectVariance);  // the negated form also rejects NaN
   }
+  // A non-finite position or attitude has no usable accuracy either. Without this, a NaN
+  // first sample (no estimator yet -> no innovation check) would be accepted.
+  if (!s.p_MS.allFinite() || !s.q_MS.coeffs().allFinite()) return reject(Verdict::RejectVariance);
 
   // 3. Freeze.
   if (freeze_run_ >= c_.freeze_count) return reject(Verdict::RejectFrozen);

@@ -4,7 +4,8 @@
 // order; the first failure wins:
 //   1. Staleness   now - s.t > stale_s                                   -> RejectStale
 //   2. Variance    sqrt(max var_pos) > sigma_pos_max_m, or
-//                  sqrt(max var_att) > sigma_att_max_deg (in rad)        -> RejectVariance
+//                  sqrt(max var_att) > sigma_att_max_deg (in rad), or
+//                  any non-finite variance, position or attitude value  -> RejectVariance
 //   3. Freeze      freeze_count consecutive bit-identical p_MS
 //                  (the count includes the current sample)               -> RejectFrozen
 //   4. Settling    after a gap > gap_s between consecutive samples, the

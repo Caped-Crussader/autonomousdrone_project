@@ -1,0 +1,8 @@
+# Simulation only: ask fake_kipa_node to reproduce a real failure signature.
+uint8 DEGRADE=1                  # variance ramps up, then position freezes, then LOST, then relock jump
+uint8 DROPOUT=2                  # pose output stops for duration_s, then relock jump
+uint8 kind
+float64 duration_s
+float64 jump_m                   # magnitude of relock jump (0 = random in [0.10, 0.35])
+---
+bool accepted

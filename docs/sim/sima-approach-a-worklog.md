@@ -95,3 +95,37 @@ shell still alive
 **README:** the build and test commands from the plan, plus a note that **`colcon test`
 returns 0 even when tests fail**. Only `colcon test-result` reports failures (and
 returns non-zero), so always chain the two.
+
+---
+
+## Task 2 — `falcon_interfaces` message contract
+
+**Files:** `ros2_ws/src/falcon_interfaces/{package.xml,CMakeLists.txt}`, six `msg/*.msg`, `srv/InjectFault.srv`.
+
+**What it is.** This is a pure interface package. `rosidl_generate_interfaces` turns each
+`.msg`/`.srv` into C++ and Python types. Every field list is copied exactly from the
+plan's Interfaces block, because the hardware driver (`falcon_driver`, another
+workstream) publishes the same types. If you change a field, tell the hardware person.
+
+**Choices the plan left open:**
+
+- I kept the plan's comments as `#` comments in the `.msg` files. `ros2 interface show` prints them, so they document the contract where people look.
+- I moved the description of `Pose6Dof` onto the `header` line, so the first line of `ros2 interface show` is `std_msgs/Header header`, exactly as the plan's Expected says. My first attempt put two comment lines above it.
+- I replaced the `∝` in `RelativeAngle.msg` with "proportional to", to keep the IDL files ASCII.
+- `package.xml`: the maintainer e-mail is a placeholder (`noreply@example.com`) and the license is `Proprietary`. Change both if the team picks something else.
+
+**Verification (plan Step 2):**
+
+```text
+$ colcon build --packages-select falcon_interfaces && source install/setup.bash && ros2 interface show falcon_interfaces/msg/Pose6Dof | head -3
+Summary: 1 package finished [7.84s]
+std_msgs/Header header             # stamped on receipt (SDK has no timestamps); frame_id = "pad_map"
+	builtin_interfaces/Time stamp
+		int32 sec
+$ ros2 interface list | grep falcon_interfaces
+    falcon_interfaces/msg/FieldOfViewReport   …/Heartbeat   …/Pose6Dof   …/RelativeAngle
+    …/RelativeAngleCollection   …/StatusMessage   falcon_interfaces/srv/InjectFault
+```
+
+(If you pipe `ros2 interface show` into `head`, Python prints a `BrokenPipeError`
+traceback. That is harmless: `head` closed the pipe early.)

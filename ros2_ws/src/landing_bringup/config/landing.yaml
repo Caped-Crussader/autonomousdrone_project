@@ -1,0 +1,74 @@
+# landing.yaml — thresholds and gains for the landing sim (plan Global Constraints,
+# process.md §6–§8). Tuning goes here, never into the code.
+#
+# Created in plan Task 10 (sima), because landing_offboard_node's SITL check needs it.
+# Task 11 adds the landing_bringup package around this file, and the fake_kipa_node section.
+#
+#   ros2 run landing_offboard landing_offboard_node --ros-args \
+#     --params-file ros2_ws/src/landing_bringup/config/landing.yaml -p use_sim_time:=true
+#
+# A misspelt key here is silently ignored: the node then uses its built-in default. Check the
+# value with `ros2 param get /landing_offboard_node <name>` (the node also logs the key ones).
+landing_offboard_node:
+  ros__parameters:
+    # ---- measurement gate (process.md §6) --------------------------------------------------
+    stale_s: 0.030
+    sigma_pos_max_m: 0.05
+    # Distance-scaled sigma limit: max(sigma_pos_max_m, sigma_pos_rel_per_m * |p_MS|).
+    # 0.03 = ~p99 of the real log's healthy sigma/d (sima worklog). With 0 (the fixed 5 cm of
+    # process.md §6) the fake's 6DOF is rejected above ~3.3 m, below the 5 m homing floor,
+    # so HOMING could never reach TRACK. Pending team sign-off and the §9 outdoor sweep.
+    sigma_pos_rel_per_m: 0.03
+    sigma_att_max_deg: 2.0
+    freeze_count: 3
+    settle_count: 20
+    gap_s: 0.2
+    lost_s: 0.3
+    chi2_gate: 11.345          # chi^2 99 %, 3 DOF
+    drift_reinit_count: 20
+
+    # ---- pad estimator (process.md §7) -----------------------------------------------------
+    moving_pad: false
+    accel_noise: 0.05          # static pad; the moving-pad profile (Task 13) uses 1.0
+    drone_vel_noise: 0.05
+    meas_floor_m: 0.01
+    bearing_sigma_rel: 0.05
+    bearing_sigma_abs_m: 0.3
+    init_vel_sigma: 0.5
+    reset_vel_inflation: 0.3
+
+    # ---- landing FSM and control law (process.md §8) --------------------------------------
+    homing_floor_m: 5.0
+    homing_floor_timeout_s: 10.0
+    commit_height_m: 0.35
+    commit_exy_m: 0.04
+    commit_vrel_m_s: 0.10
+    cone_min_m: 0.08
+    cone_slope: 0.2
+    search_timeout_s: 30.0
+    bearing_lost_s: 0.5
+    recover_timeout_s: 3.0
+    recover_climb_m_s: 0.5
+    commit_descent_m_s: 0.35
+    homing_descent_max_m_s: 1.0
+    track_descent_max_m_s: 0.8
+    track_descent_min_m_s: 0.1
+    kp: 1.0
+    ki: 0.1
+    i_limit: 0.5
+    vrel_max_m_s: 2.0
+    estimate_fresh_s: 1.0
+    descent_fresh_s: 0.06            # sima final review: descend only on fresh data
+    track_descent_vrel_max_m_s: 0.3  # sima final review: TRACK holds altitude while drifting
+
+    # ---- wrapper (landing_offboard) ---------------------------------------------------------
+    control_rate_hz: 50.0
+    mount_t_BS: [0.0, 0.0, 0.127]    # sim lever arm; measure on the airframe for hardware
+    sensor_latency_s: 0.003          # subtracted from sensor stamps (process.md §7)
+    bearing_id: 1668
+    beacon_1668_M: [0.0, -0.015, 0.29]
+    # At most one 1668 bearing per interval (the sensor gives 380 Hz of strongly correlated
+    # rays). Keep it below descent_fresh_s - sensor_latency_s, or HOMING can never descend.
+    bearing_min_interval_s: 0.04
+    pad_altitude_fallback_m: 0.0     # pad NED z in PX4's local frame until 6DOF is seen
+    command_repeat_s: 0.5            # repeated DISARM commands at most this often

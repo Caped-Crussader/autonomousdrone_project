@@ -705,6 +705,7 @@ class SensorModel {
 
 **Files:**
 - Create: `ros2_ws/src/landing_offboard/{package.xml,CMakeLists.txt}`, `src/px4_io.hpp`, `src/px4_io.cpp`, `src/landing_offboard_node.cpp`, `test/test_px4_io.cpp`
+- Added on `sima`: `src/landing_controller.{hpp,cpp}` + `test/test_landing_controller.cpp` (the node's logic as a ROS-free, tested class), and `ros2_ws/src/landing_bringup/config/landing.yaml` (needed by Step 3; Task 11 adds the package around it). See the sima worklog, Task 10.
 
 **Interfaces:**
 
@@ -755,6 +756,7 @@ Steps:
 
 **Files:**
 - Create: `ros2_ws/src/landing_bringup/{package.xml,CMakeLists.txt}`, `launch/sim.launch.py`, `config/landing.yaml`, `scripts/start_px4.sh`
+  - On `sima`, `config/landing.yaml` already exists (Task 10) with the `landing_offboard_node` section; add the `fake_kipa_node` section.
 
 **Interfaces:**
 - **`landing.yaml`:** every threshold from Global Constraints under the `landing_offboard_node` and `fake_kipa_node` keys, including the ones added on `sima`: `sigma_pos_rel_per_m: 0.03`, `descent_fresh_s: 0.06`, `track_descent_vrel_max_m_s: 0.3`.

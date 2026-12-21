@@ -9,8 +9,10 @@ build the real one-command launch and scenario runner.
 |---|---|
 | `session.sh` | Starts the world, PX4, the XRCE agent, `fake_kipa.launch.py` and a bag recording, then runs a pilot. On exit it stops everything, by process group. |
 | `check_step2.py` | Runs the plan Task 9 Step 2 checks (rate, height, signs, altitude sweep) on a `session.sh` run of `fly_pattern.py --pattern step2`. |
+| `pilot_offboard_landing.sh` | The QGC stand-in for plan Task 10 Step 3. It runs `commander takeoff`, then `commander mode offboard`, then waits for the disarm. With `--leave-offboard-at STATE` it instead switches PX4 out of Offboard (Position mode first, then Hold). |
+| `check_landing.py` | Reads the bag of a landing run: the `/landing/state` timeline, the touchdown error against ground truth, and the estimate's error by height. |
 
-Run both inside the `px4` distrobox, after building `ros2_ws`:
+Run them inside the `px4` distrobox, after building `ros2_ws`:
 
 ```bash
 # Task 9 Step 2: hover over the pad, 1 m north, 1 m east, altitude sweep to 7 m
@@ -22,6 +24,17 @@ distrobox enter px4 -- bash -c 'source ros2_ws/env.sh && python3 tools/sitl_head
 distrobox enter px4 -- tools/sitl_headless/session.sh fidelity "0 0 0.06 0 0 0" "0 0 0.04 0 0 0" \
     csv_dir:=$PWD/sim_runs/headless/fidelity/fake_csv -- --pattern fidelity
 CSV_ONLY=1 OUT=sim_runs/headless/fidelity/an tools/falcon_log_analysis/run_all.sh none sim_runs/headless/fidelity/fake_csv
+```
+
+```bash
+# Task 10 Step 3: closed-loop landing from 10 m, then the "leave Offboard mid-descent" check
+L="ros2 run landing_offboard landing_offboard_node --ros-args --params-file $PWD/ros2_ws/src/landing_bringup/config/landing.yaml -p use_sim_time:=true"
+distrobox enter px4 -- env PX4_EXTRA_ENV=PX4_PARAM_MIS_TAKEOFF_ALT=10 "EXTRA_CMD=$L" \
+    PILOT_CMD=$PWD/tools/sitl_headless/pilot_offboard_landing.sh \
+    "BAG_TOPICS=/sim/truth/drone_odom /fmu/out/vehicle_status_v1 /fmu/out/vehicle_land_detected /landing/state /landing/pad_rel" \
+    tools/sitl_headless/session.sh t10_land "6 4 0 0 0 0" "0 0 0.04 0 0 0"
+distrobox enter px4 -- bash -c 'source ros2_ws/env.sh && python3 tools/sitl_headless/check_landing.py sim_runs/headless/t10_land'
+# same, with PILOT_CMD="$PWD/tools/sitl_headless/pilot_offboard_landing.sh --leave-offboard-at TRACK"
 ```
 
 The arguments are: run name, `DRONE_POSE` and `PAD_POSE` (both as for `start_world.sh`), then

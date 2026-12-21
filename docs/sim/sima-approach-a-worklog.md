@@ -925,3 +925,133 @@ Each one is: what I decided, why, and what it costs if I'm wrong.
 11. **`run_all.sh` resolves relative paths and is committed executable.** *Cost:* none.
 12. **The plan's Task 7 text and the starting-thresholds note are synced with the corrected model.** *Cost:* none.
 13. **`tools/sitl_headless/` is committed as reference tooling.** *Cost:* it overlaps Task 11/12, which supersede it.
+
+---
+
+## Task 10 — `landing_offboard` node (approach A)
+
+**Files:**
+- New package `ros2_ws/src/landing_offboard/`:
+  - `package.xml`, `CMakeLists.txt`;
+  - `src/px4_io.{hpp,cpp}` and `src/landing_controller.{hpp,cpp}`;
+  - `src/landing_offboard_node.cpp`;
+  - `test/test_px4_io.cpp` and `test/test_landing_controller.cpp`.
+- New config: `ros2_ws/src/landing_bringup/config/landing.yaml`. Task 11 adds the package around it.
+- New headless tools: `tools/sitl_headless/pilot_offboard_landing.sh` and `check_landing.py`.
+
+### 1. Shape: a thin node around a tested ROS-free core
+
+The plan lists only `px4_io` and the node. The node's job, though, is real logic:
+- latency correction;
+- time-buffer lookups;
+- the gate → filter → FSM sequence;
+- the bearing path;
+- setpoint latching;
+- the reset on engagement.
+
+All of that went untested in the plan's layout. So it lives in `LandingController`
+(`landing_controller.{hpp,cpp}`). That class depends only on `landing_core`, and it has 15
+unit tests. The node only converts messages and publishes; `px4_io` builds the PX4 messages,
+as the plan says.
+
+### 2. What the controller does (as tested)
+
+| Input | Behaviour |
+|---|---|
+| `/fmu/out/vehicle_attitude`, `vehicle_local_position_v1` | Stamped on receipt (`now()`) into 2 s `TimeBuffer`s. A message with any non-finite field is **dropped whole**. A change in `vxy_reset_counter` or `vz_reset_counter` calls `inflateVelocity()`. |
+| `/falcon/pose6dof` | t = stamp − `sensor_latency_s` (3 ms, process.md §7). q_NB and v_drone are interpolated at t; without them the sample is skipped. Then:<br>1. `padRelNed` and `covPosNed`;<br>2. `predict(t)`, **before** the gate, so the Mahalanobis distance is computed at the sample's time;<br>3. the gate, with `reinit_allowed` = sensor height > `commit_height_m`;<br>4. Accept → initialize or update; Reinit → initialize. An accepted sample also latches the **pad altitude** (NED z of the pad top) and the **pad orientation R_NM**. |
+| `/falcon/relative_angles` (1668) | At most one per `bearing_min_interval_s` (0.04 s; see ruling 5).<br>1. The ray starts at the **sensor**, not the body.<br>2. It is cut at the beacon's depth: the height comes from the 6DOF pad altitude (else `pad_altitude_fallback_m`), and **1668's 0.29 m offset** is removed once R_NM is known (process.md §5).<br>3. Staleness and innovation gates (process.md §6).<br>4. An accepted bearing keeps `bearing_fresh` true. It is fused only while 6DOF is **not** trusted; while 6DOF is trusted it is a consistency check, run on a copy of the filter. That is what lets TRACK → HOMING work when 6DOF drops. |
+| 50 Hz tick | 1. Builds `FsmInputs`. `r_N` is extrapolated **read-only**, `r + (v_pad − v_drone)(now − t_filter)`: the filter is never advanced to "now", so a later sample with an earlier stamp still lands at its own time.<br>2. On IDLE → SEARCH, the estimate is discarded and the gate reset if the estimate is older than `estimate_fresh_s`.<br>3. Setpoint: a **Velocity** command becomes a velocity setpoint (a non-finite one falls back to a hold); anything else is a position hold.<br>4. The hold position and yaw **follow the drone while PX4 is not in Offboard**, so engaging never jumps to an old point. In Offboard they are latched, and the hold re-latches when velocity control ends.<br>5. `Disarm` is sent at most every 0.5 s; `SetModeHold` once. |
+
+### 3. Tests (TDD)
+
+- **RED.** Both test binaries compiled and failed to link: every `LandingController` and `px4_io` function was undefined.
+- **`test_px4_io`.** The plan's four tests (`TimestampsZero`, `VelocityModeFlags`, `HoldModeFlags`, `SetModeHoldParams`) plus `DisarmParams`. All 5 pass.
+- **`test_landing_controller`.** 15 tests, which drive the real gate, filter and FSM:
+
+  | Test | What it pins |
+  |---|---|
+  | `PoseInitialisesAtTheLatencyCorrectedStamp` | The filter starts at 0.997 s for a 1.000 s stamp, with r exact. |
+  | `PoseWithoutPixhawkDataIsSkipped` | No attitude, or attitude without velocity, means the sample is skipped. |
+  | `HighVarianceSampleNeverInitialises` | A 15 cm σ sample is rejected. |
+  | `DriftReinitOnlyAboveTheCommitHeight` | At 2.87 m: 20 innovation rejects, then a reinit. At 0.30 m: 25 rejects and no reinit. |
+  | `BearingBeforeAny6dofUsesTheFallbackHeight` | Hand-derived intersection (3.29501, 4.00609, 10.0). |
+  | `BearingUsesThe6dofPadAltitudeAndHeadingOnceSeen` | After an engagement reset, a bearing alone gives the exact pad centre (3, 4, 9.7). |
+  | `BearingsAreDecimated` | 380 bearings → 24 fused. |
+  | `BearingsStayFreshWhileTrackingSoTrackFallsBackToHoming` | 6DOF stops, bearings continue → HOMING, not RECOVER. |
+  | `TickExtrapolatesTheEstimateWithoutAdvancingTheFilter` | `tick()` leaves the filter at its own time. |
+  | `HoldFollowsTheDroneUntilOffboardThenLatchesWithYaw` | The hold tracks the drone outside Offboard, then latches with the yaw. |
+  | `HoldRelatchesWhenVelocityControlEnds` | TRACK → RECOVER → EXIT: the hold is where the drone is at EXIT, and the next tick sends PX4 Hold. |
+  | `EngagementDiscardsAStaleEstimateButKeepsAFreshOne` | A 2 s old estimate is dropped at engagement; a 53 ms old one is kept. |
+  | `VelocityResetCounterInflatesPadVelocityVariance` | P(3,3) grows by 0.09, once. |
+  | `NonFinitePixhawkDataIsIgnored` | NaN PX4 messages leave everything finite. |
+  | `DisarmIsRepeatedAtMostEveryCommandRepeatS` | COMMIT → TOUCHDOWN: 4 DISARMs in 2 s, not 100. |
+
+- **The first GREEN run had 6 failures, all from my test data**, not the controller:
+  - I fed PX4 data seconds ahead of the pose, and the 2 s buffer had already evicted the samples at the pose's stamp.
+  - A static pad gave **bit-identical** 6DOF samples, which the gate rightly rejects as frozen. The real sensor always has jitter.
+  - One test left a 0.21 s gap between samples, which makes the gate settle for 20 samples.
+
+  I fixed the tests: PX4 data now arrives interleaved in time, and the samples carry ~0.2 mm of jitter. No production code changed.
+- **Mutation check.** Three behaviours broken on purpose; the original was restored byte-identical.
+
+  | Mutation | Caught by |
+  |---|---|
+  | `tick()` advances the filter (`predict(now)`) | `TickExtrapolatesTheEstimateWithoutAdvancingTheFilter` |
+  | Bearings ignored while 6DOF is trusted | `BearingsStayFreshWhileTrackingSoTrackFallsBackToHoming` |
+  | Reinit allowed at any height | `DriftReinitOnlyAboveTheCommitHeight` |
+
+- **Suites:** `landing_offboard` 22/22 (20 gtests), `kipa_sim` 53/53, `landing_core` 77/77; **0 compiler warnings**.
+
+### 4. `landing.yaml`
+
+- Every gate, estimator and FSM value from the plan's Global Constraints, under `landing_offboard_node`. That includes the sima additions `sigma_pos_rel_per_m: 0.03`, `descent_fresh_s: 0.06` and `track_descent_vrel_max_m_s: 0.3`, plus the wrapper's own parameters.
+- **Checked live.** The node logs the key values at start-up: `gate sigma_pos max(0.050 m, 0.030*d)`. A misspelt key would have shown the default 0.000 there.
+- **Not yet in the file:** the `fake_kipa_node` section. Task 11 adds it.
+
+### 5. SITL results (Task 10 Step 3)
+
+The runs used `tools/sitl_headless/session.sh` with `landing_offboard_node` and `pilot_offboard_landing.sh`. The pilot runs `commander takeoff` with `MIS_TAKEOFF_ALT=10`, then `commander mode offboard`. The drone was spawned 6 m E and 4 m N of the pad (7.2 m away).
+
+| Run | `/landing/state` (sim s; sensor height) | Touchdown error (truth) | Engaged → disarmed |
+|---|---|---|---|
+| yaw 0, seed 1 | IDLE → SEARCH 47.76 (11.4 m) → HOMING 47.78 → TRACK 60.66 (5.19 m, 0.32 m off) → COMMIT 70.84 (0.37 m, 2 cm off) → TOUCHDOWN 75.48 → IDLE | **3.0 cm** ✅ (S1: < 10 cm) | 27 s |
+| yaw 2.0 rad, seed 7 | same sequence: TRACK at 5.19 m, COMMIT at 0.38 m | **0.8 cm** ✅ | 25 s |
+
+- **Estimate error against truth** (yaw-0 run, horizontal median):
+  - HOMING above 5.5 m: 31.5 cm. That is 1668's 0.29 m offset, uncorrected until the pad heading is known, plus the height error.
+  - TRACK at 1–5.5 m: 11 cm. That is the fake's 6DOF bias, ~8 cm per axis at 5 m.
+  - Below 1 m: **1.3 cm**.
+- **The plan's Expected ("lands on the pad and disarms") holds.** One DISARM was enough; PX4 disarmed 20 ms later.
+
+**"Switch QGC to Position mid-descent → IDLE, and the drone holds"** (`--leave-offboard-at TRACK`):
+- `commander mode posctl` was **refused**: nav_state stayed 14. SITL has no RC, so there is no manual control for Position mode. This is verified, not assumed.
+- The pilot then switched to Hold (`commander mode auto:loiter`): nav_state became 4, and the node logged `state -> IDLE (nav_state 4)`.
+- PX4 then held 4.03 → 4.07 m for 15 s, armed.
+- The real Position-mode path, with sticks or RC, is S5b in Task 12: manual, with the QGC virtual joystick.
+
+### 6. Findings
+
+1. **HOMING flies on a coarse estimate (~0.3 m), by design.** When 6DOF arrives at ~5.7 m, the gate's drift-reinit path, 20 innovation rejects and then a reinit, hands over cleanly. TRACK started about 0.3 m off and converged during the descent.
+2. **PX4 v1.17 also publishes `/fmu/out/home_position_v1`** (suffixed). Not used: see ruling 6 for why the pad-altitude fallback is the EKF origin, not home.
+3. **`Preflight Fail: height estimate not stable`** appears in PX4's log at boot. It is the same EKF height transient as Task 9 finding 1. The pilot waits for `xy_valid` and takes off ~20 s after boot, so it did not bite.
+
+### 7. Rulings (Task 10)
+
+1. **The glue logic is a ROS-free `LandingController` in `landing_offboard`, with 15 tests.** I kept it out of `landing_core` so that library's reviewed API stays unchanged. *Cost:* approach B (`landing_mode`) must reuse it, so move it into `landing_core` then.
+2. **`landing.yaml` is created in Task 10, at its Task 11 path.** It has only the `landing_offboard_node` section. *Cost:* none.
+3. **The filter is predicted before the gate**, so the Mahalanobis distance is evaluated at the sample's own time. The plan lists the gate first. *Cost:* none.
+4. **`sensor_latency_s` = 3 ms (process.md §7)** is subtracted from every sensor stamp. *Cost:* the staleness check includes those 3 ms.
+5. **Bearings are always gated, but fused only while 6DOF is not trusted** (the consistency check runs on a filter copy). They are decimated to 25 Hz, and `bearing_min_interval_s` must stay below `descent_fresh_s − latency`, or HOMING could never descend. The ray starts at the sensor and is cut at the beacon's depth, and 1668's offset is corrected once the heading is known. *Cost:* before 6DOF the estimate sits ~0.3 m off; the reinit at the handover fixes it.
+6. **`pad_altitude_fallback_m` = 0 means the EKF origin**, used until 6DOF is seen. That is not PX4's home position, which is latched at arming and inherits SITL's ~1.8 m boot-time height error (Task 9 finding 1). *Cost:* if the EKF origin is not at pad level, bearing heights are off until 6DOF.
+7. **`bearing_fresh` = a bearing accepted within `bearing_lost_s`, as the plan says.** The FSM's own HOMING timer adds another `bearing_lost_s`, so HOMING → RECOVER comes ~1.0 s after the last bearing, not 0.5 s. *Cost:* RECOVER 0.5 s later; descent already stops after `descent_fresh_s`.
+8. **Hold and yaw latching as in section 2.** *Cost:* none found.
+9. **On engagement a stale (or never-initialised) estimate is discarded and the gate reset.** The pad altitude and heading latches survive, because the pad is static. *Cost:* a static pad moved between engagements keeps its old altitude until 6DOF; the moving pad (Task 13) needs its own altitude source.
+10. **DISARM at most every 0.5 s.** *Cost:* none.
+11. **No setpoints are streamed until a valid local position exists**, because there is nothing sensible to hold. The plan says "every tick, in every state". *Cost:* none; PX4 cannot be armed into Offboard without a local position anyway.
+12. **`/landing/state` is transient-local and published once at start-up; `/landing/pad_rel` is NaN while the estimate is invalid; stats are logged every 2 s.** *Cost:* none.
+13. **Headless Step 3:**
+    - `px4-commander takeoff` and `mode offboard` stand in for QGC.
+    - The mode-loss check uses Hold, because Position mode is refused without RC (verified).
+
+    *Cost:* the RC/stick override path waits for S5b.

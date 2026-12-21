@@ -7,6 +7,7 @@
 #include <cmath>
 #include <random>
 
+#include "kipa_sim/fake_kipa_core.hpp"
 #include "kipa_sim/sensor_model.hpp"
 #include "landing_core/frames.hpp"
 #include "landing_core/gate.hpp"
@@ -150,10 +151,18 @@ TEST(RoundTrip, BearingPointsAtHomingBeacon) {
   EXPECT_GE(checked, 50);
 }
 
+TEST(RoundTrip, FakeMountMatchesLandingCore) {
+  // fake_kipa_node (kipa_sim::vendorMount) and the controller (landing_core::vendorR_BS)
+  // each hold a copy of the vendor mount; a change to one alone would let the sim and the
+  // controller disagree about the sensor axes.
+  EXPECT_TRUE(kipa_sim::vendorMount() == landing_core::vendorR_BS());
+}
+
 TEST(FakeThroughGate, HomingFloorNeedsScaledGate) {
-  // Final review #1: at the 5 m homing floor the fake's healthy poses (sigma 6.25 cm) never
-  // pass a fixed 5 cm gate, so HOMING could never reach TRACK. With
-  // sigma_pos_rel_per_m = 0.03 (limit 15 cm at 5 m) they pass.
+  // Final review #1: at the 5 m homing floor the fake's healthy poses (reported sigma 7.8 cm
+  // since Task 9's measured sigma table; 6.25 cm before) never pass a fixed 5 cm gate, so
+  // HOMING could never reach TRACK. With sigma_pos_rel_per_m = 0.03 (limit 15 cm at 5 m)
+  // they pass.
   auto acceptedFraction = [](double rel) {
     kipa_sim::SensorModelConfig c;
     c.degrade_rate_per_s = 0.0;

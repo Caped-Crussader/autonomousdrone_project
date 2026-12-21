@@ -56,7 +56,7 @@ These apply to every task.
 - 1668: 0.40 m to 21.1 m × `outdoor_scale_1668` (default 0.80 → 16.9 m), emission cone ±65°.
 
 **Starting thresholds** (process.md §6/§8, all in YAML, never hard-coded)
-- Staleness 30 ms; σ_pos ≤ max(5 cm, `sigma_pos_rel_per_m`·d) with d = |p_MS| (sim 0.03; 0 = fixed 5 cm, which rejects every fake pose above ~4 m, below the 5 m homing floor; pending team sign-off and the §9 outdoor sweep); σ_att ≤ 2°; freeze after 3 identical samples; settle 20 samples after a gap > 0.2 s; lost after 0.3 s.
+- Staleness 30 ms; σ_pos ≤ max(5 cm, `sigma_pos_rel_per_m`·d) with d = |p_MS| (sim 0.03; 0 = fixed 5 cm, which rejects every fake pose above ~3.3 m since Task 9's measured σ table, below the 5 m homing floor; pending team sign-off and the §9 outdoor sweep); σ_att ≤ 2°; freeze after 3 identical samples; settle 20 samples after a gap > 0.2 s; lost after 0.3 s.
 - χ² 99 % (3 DOF) = 11.345; drift re-init after 20 rejections.
 - Homing floor 5.0 m (10 s timeout). Commit height 0.35 m (sensor above pad). Commit when |e_xy| < 0.04 m and |v_rel_xy| < 0.10 m/s.
 - Descent cone max(0.08, 0.2·h). Search timeout 30 s; bearing lost 0.5 s; recover timeout 3 s, climbing at 0.5 m/s; commit descent 0.35 m/s.
@@ -510,9 +510,12 @@ struct SensorModelConfig {
   double frame_rate_hz=380.0, latency_s=1.0/380.0;
   double bias_tau_s=0.5, jitter_pos_m=0.0005, att_bias_deg=0.4, att_jitter_deg=0.01, angle_noise_rad=0.0007;
   double pos_bias_scale=1.0;   // 0 = no position bias (noise-off tests)
+  std::vector<double> sigma_table_d_m, sigma_table_m;  // sigma(d) points (Task 9, see below)
   double relocalize_s=3.0, degrade_rate_per_s=1.0/60.0; uint32_t seed=1; };
-// Position bias sigma vs sensor-to-map-origin distance d (fit to the indoor log):
-double biasSigmaPos(double d_m);            // max(0.007, 0.0125 * d_m)
+// Position sigma vs sensor-to-map-origin distance d: piecewise linear through the table,
+// constant below its first point, last-segment slope beyond its last (Task 9; was
+// max(0.007, 0.0125 * d_m), which was +31-47 % against the real log at 0.6-1.4 m):
+double biasSigmaPos(double d_m, const SensorModelConfig& c);
 struct Truth { double t; Eigen::Isometry3d T_M_S; };          // sensor pose in pad map frame
 struct PoseOut  { Eigen::Vector3d p; Eigen::Quaterniond q; Eigen::Vector3d var_pos, var_att; };
 struct AngleOut { uint32_t id; double x_angle, z_angle, intensity, width; };
@@ -540,7 +543,7 @@ class SensorModel {
 2. **Relative angles.** Every visible beacon gets `xa, za` + N(0, angle_noise). Intensity = `min(150, 20/d²)` and width = `0.06/d` (×80 for 1668). These are cosmetic only.
 3. **6DOF.**
    - Available iff ≥ 3 mapped beacons are visible and `nonCollinear`.
-   - Position = truth + bias + jitter. Bias is a *smooth* process per axis: an Ornstein–Uhlenbeck process with τ = `bias_tau_s` followed by a first-order lag with the same τ, scaled ×√2 so its stationary σ is `biasSigmaPos(d)`. `jitter_pos_m` is the std of the output's **second difference** (how fact-check C3 measured jitter), so the white jitter σ is `jitter_pos_m / √6`. A plain OU bias gives a ~1.8 mm second difference and fails `Noise.JitterSmall` (sima worklog, Task 7 ruling 1).
+   - Position = truth + bias + jitter. Bias is a *smooth* process per axis: an Ornstein–Uhlenbeck process with τ = `bias_tau_s` followed by a first-order lag with the same τ, scaled ×√2 so its stationary σ is `biasSigmaPos(d)`. `jitter_pos_m` is the **white** jitter σ. Fact-check C3's "0.35–0.65 mm" is what `pose_stats.py` prints as `std(second difference) / √6`, which for white noise equals σ. (Corrected in Task 9: Task 7 read it as the raw second-difference std and divided by √6 again, making the fake ~2.4× too smooth.) On that statistic a plain OU bias gives ~0.9 mm at d = 1 m, noisier than the log; the smooth bias plus 0.5 mm white gives ~0.5 mm, as measured.
    - Attitude uses the same structure with `att_bias_deg` and `att_jitter_deg`.
    - Reported variance: `var = biasSigmaPos(d)²`, quantized down to a multiple of 2⁻¹⁶. Attitude: `var = (att_bias_deg in rad)²`, quantized.
 4. **Failure signature** (a state machine inside the model):
@@ -563,8 +566,8 @@ class SensorModel {
   - `Geometry.HomingBeaconRange`: with the sensor directly above 1668 looking down, 1668 is visible at a distance of 16 m and invisible at 17.5 m (outdoor_scale_1668 0.80).
   - `Geometry.CollinearColumnRejected`: only the x = −Q column visible (sensor offset so the +Q column is outside the FOV) → no pose.
   - `Noise.Rate`: 3800 frames → `seq` increments by 1 and `t` spacing = 1/380 ±1e-9.
-  - `Noise.JitterSmall`: at h = 1, the std of the second difference of position over 2000 frames lies in [0.0003, 0.0015] m.
-  - `Noise.ReportedSigmaMatchesLog`: reported √var at d = 1.0 → 0.0125 m quantized; at d = 2.0 → 0.025 m (±2⁻¹⁶ quantization).
+  - `Noise.JitterSmall`: at h = 1, `std(second difference) / √6` of position over 2000 frames (the `pose_stats.py` statistic) lies in [0.0003, 0.0010] m.
+  - `Noise.ReportedSigmaMatchesLog` (Task 9 version): the reported variance follows the measured table. The defaults are the real log's healthy worst-axis medians per band, 0.78, 1.03, 1.70, 2.92, 3.34 cm at d = 0.920, 1.076, 1.497, 2.028, 2.281 m (4, 7, 19, 56, 73 steps of 2⁻¹⁶). Checked at the table points, between them, below, and beyond (5 m → 397 steps).
   - `FailureSignature.NeverInvalid`: every emitted pose across a DEGRADE has `fault_active` set during the episode, and no pose struct field marks it invalid.
   - `FailureSignature.DegradeShape`: inject DEGRADE(jump 0.3):
     - reported σ exceeds 0.15 m;

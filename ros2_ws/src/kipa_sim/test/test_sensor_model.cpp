@@ -195,8 +195,11 @@ TEST(Noise, LatencyOneFrame) {
 }
 
 TEST(Noise, JitterSmall) {
-  // Std of the second difference of position (how jitter was measured on the real log,
-  // 0.35–0.65 mm) must lie in [0.3, 1.5] mm.
+  // The jitter statistic of tools/falcon_log_analysis/pose_stats.py ("pos 2nd-diff
+  // std/sqrt6"): std of the second difference of position divided by sqrt(6), i.e. the
+  // equivalent white-noise sigma. On the real log it is (0.348, 0.537, 0.652) mm (fact-check
+  // C3's "0.35-0.65 mm"); plan Task 9 Step 4 accepts 0.3-1.0 mm. (Task 7 compared the raw
+  // second-difference std with 0.35-0.65 mm, which made the fake ~2.4x too smooth.)
   SensorModel m{quietConfig(3)};
   std::vector<Eigen::Vector3d> p;
   for (int i = 0; i < 2000; ++i) {
@@ -210,9 +213,9 @@ TEST(Noise, JitterSmall) {
     const double mean = std::accumulate(d2.begin(), d2.end(), 0.0) / d2.size();
     double var = 0;
     for (double v : d2) var += (v - mean) * (v - mean);
-    const double sd = std::sqrt(var / (d2.size() - 1));
-    EXPECT_GE(sd, 0.0003) << "axis " << axis;
-    EXPECT_LE(sd, 0.0015) << "axis " << axis;
+    const double white = std::sqrt(var / (d2.size() - 1)) / std::sqrt(6.0);
+    EXPECT_GE(white, 0.0003) << "axis " << axis;
+    EXPECT_LE(white, 0.0010) << "axis " << axis;
   }
 }
 
@@ -235,22 +238,50 @@ TEST(Noise, BiasMatchesReportedSigma) {
 }
 
 TEST(Noise, ReportedSigmaMatchesLog) {
+  // Reported sigma vs distance d follows the real log's healthy worst-axis medians per
+  // distance band (Raw/raw_csv, sima worklog Task 9). Those medians are exact 2^-16 variance
+  // levels: k = 4, 7, 19, 56, 73 steps at d = 0.920, 1.076, 1.497, 2.028, 2.281 m
+  // (0.78, 1.03, 1.70, 2.92, 3.34 cm). The model is linear in sigma between the points,
+  // constant below the first, and continues the last segment's slope beyond the last; the
+  // reported variance is quantized down. Expected levels k computed by hand (python) from
+  // table sigmas sqrt((k + 0.5) 2^-16).
   const double q16 = 1.0 / 65536.0;
-  for (double d : {1.0, 2.0}) {
+  struct Point {
+    double d;
+    int k;  // expected reported variance = k * 2^-16
+  };
+  const Point points[] = {
+      {0.920, 4},    // table point: the real median level
+      {2.028, 56},   // table point
+      {1.2865, 12},  // midway between 1.076 m and 1.497 m: sigma 0.0139736, 12.80 steps
+      {0.5, 4},      // below the table: held at the first point
+      {5.0, 397},    // beyond (unmeasured): sigma 0.0778444, 397.13 steps
+  };
+  for (const Point& pt : points) {
     SensorModel m{quietConfig()};
-    const Frame f = m.step(above(d));
-    ASSERT_TRUE(f.pose.has_value());
-    const double sigma = 0.0125 * d;
+    const Frame f = m.step(above(pt.d));
+    ASSERT_TRUE(f.pose.has_value()) << "d=" << pt.d;
     const double var = f.pose->var_pos.x();
-    EXPECT_DOUBLE_EQ(var, std::floor(sigma * sigma / q16) * q16) << "d=" << d;  // quantized down
-    EXPECT_LE(var, sigma * sigma);
-    EXPECT_GT(var, sigma * sigma - q16);
+    EXPECT_DOUBLE_EQ(var, pt.k * q16) << "d=" << pt.d;
     EXPECT_DOUBLE_EQ(f.pose->var_pos.y(), var);
     EXPECT_DOUBLE_EQ(f.pose->var_pos.z(), var);
     const double att = std::pow(0.4 * M_PI / 180.0, 2);
     EXPECT_DOUBLE_EQ(f.pose->var_att.x(), std::floor(att / q16) * q16);
   }
-  EXPECT_DOUBLE_EQ(kipa_sim::biasSigmaPos(0.3), 0.007);
+}
+
+TEST(Config, RejectsBadSigmaTable) {
+  auto withTable = [](std::vector<double> d, std::vector<double> s) {
+    SensorModelConfig c = quietConfig();
+    c.sigma_table_d_m = std::move(d);
+    c.sigma_table_m = std::move(s);
+    return c;
+  };
+  EXPECT_THROW(SensorModel{withTable({1.0, 2.0}, {0.01})}, std::invalid_argument);         // lengths differ
+  EXPECT_THROW(SensorModel{withTable({1.0}, {0.01})}, std::invalid_argument);              // < 2 points
+  EXPECT_THROW(SensorModel{withTable({2.0, 1.0}, {0.01, 0.02})}, std::invalid_argument);   // d not increasing
+  EXPECT_THROW(SensorModel{withTable({1.0, 2.0}, {0.01, 0.0})}, std::invalid_argument);    // sigma <= 0
+  EXPECT_NO_THROW(SensorModel{withTable({1.0, 2.0}, {0.01, 0.02})});
 }
 
 TEST(Noise, RelativeAnglesMatchGeometry) {

@@ -16,6 +16,19 @@ print("step size pct 50/99/99.9 (mm):", (np.percentile(dx,[50,99,99.9])*1e3).rou
 sd = np.sqrt(p[['var_x','var_y','var_z']].values)*100; sa = np.degrees(np.sqrt(p[['var_h','var_p','var_r']].values))
 print("pos sigma cm median", np.median(sd,0).round(2), "p95", np.percentile(sd,95,0).round(2), "max", sd.max(0).round(1))
 print("att sigma deg median", np.median(sa,0).round(3), "p95", np.percentile(sa,95,0).round(3))
+# sigma vs distance band (kipa_sim fidelity check, plan Task 9). Worst axis = what the gate
+# tests. "Healthy" rows are more than 380 rows (~1 s) away from any row whose worst-axis sigma
+# exceeds 10 cm (the real log's failure episodes peak at 15-89 cm).
+sw = sd.max(1)
+near = np.zeros(N, bool)
+for i in np.where(sw > 10.0)[0]: near[max(0, i-380):i+381] = True
+print("sigma by distance band (healthy rows; %d of %d rows within 1 s of a sigma > 10 cm episode excluded):" % (near.sum(), N))
+print("   band m     rows   d_med  worst med  worst p99   x/y/z median (cm)")
+for lo in np.arange(0.2, 6.0, 0.4):
+    m = (d >= lo) & (d < lo+0.4) & ~near
+    if m.sum() == 0: continue
+    print("  %.1f-%.1f  %6d  %6.3f  %9.2f  %9.2f   %s%s" % (lo, lo+0.4, m.sum(), np.median(d[m]), np.median(sw[m]),
+          np.percentile(sw[m], 99), np.median(sd[m], 0).round(2), "  (few rows)" if m.sum() < 100 else ""))
 v = p[['var_x','var_y','var_z','var_h','var_p','var_r']].values*65536
 print("variances are integer multiples of 2^-16:", np.allclose(v, np.round(v), atol=0.02), "; distinct var_h levels (first 6):", sorted(np.unique(np.round(v[:,3])))[:6])
 print("att sigma levels deg: sqrt(k*2^-16) k=1..4:", [round(np.degrees(np.sqrt(k/65536)),3) for k in range(1,5)])

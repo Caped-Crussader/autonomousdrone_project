@@ -48,7 +48,14 @@ std::vector<Beacon> loadBeaconsYaml(const std::string& path) {
   return out;
 }
 
-double biasSigmaPos(double d_m) { return std::max(0.007, 0.0125 * d_m); }
+double biasSigmaPos(double d_m, const SensorModelConfig& c) {
+  const std::vector<double>& d = c.sigma_table_d_m;
+  const std::vector<double>& s = c.sigma_table_m;
+  if (d_m <= d.front()) return s.front();
+  size_t i = 1;
+  while (i + 1 < d.size() && d_m > d[i]) ++i;  // segment [i-1, i]; the last one extrapolates
+  return s[i - 1] + (d_m - d[i - 1]) * (s[i] - s[i - 1]) / (d[i] - d[i - 1]);
+}
 
 double quantizeVariance(double var) {
   constexpr double q16 = 1.0 / 65536.0;
@@ -90,7 +97,18 @@ Eigen::Quaterniond nedFromFluEnu(const Eigen::Quaterniond& q_W_FLU) {
 
 // ---------------------------------------------------------------- SensorModel
 
-SensorModel::SensorModel(SensorModelConfig c) : c_(std::move(c)), rng_(c_.seed) { redrawBias(); }
+SensorModel::SensorModel(SensorModelConfig c) : c_(std::move(c)), rng_(c_.seed) {
+  const std::vector<double>& d = c_.sigma_table_d_m;
+  const std::vector<double>& s = c_.sigma_table_m;
+  if (d.size() < 2 || d.size() != s.size())
+    throw std::invalid_argument("SensorModel: sigma_table_d_m / sigma_table_m need >= 2 points of equal count");
+  for (size_t i = 0; i < d.size(); ++i) {
+    if (!(s[i] > 0.0)) throw std::invalid_argument("SensorModel: sigma_table_m values must be > 0");
+    if (i > 0 && !(d[i] > d[i - 1]))
+      throw std::invalid_argument("SensorModel: sigma_table_d_m must be strictly increasing");
+  }
+  redrawBias();
+}
 
 bool SensorModel::faultActive() const { return mode_ != Mode::Normal; }
 
@@ -262,12 +280,12 @@ Frame SensorModel::step(const Truth& truth) {
   // ---- pose output
   auto noisyPose = [&](double sigma_report, const Eigen::Vector3d& extra) {
     const Eigen::Vector3d p_true = truth.T_M_S.translation();
-    const double sigma = biasSigmaPos(p_true.norm());
+    const double sigma = biasSigmaPos(p_true.norm(), c_);
     const double att_sigma = c_.att_bias_deg * kDeg;
     PoseOut po;
-    po.p = p_true + std::sqrt(2.0) * sigma * c_.pos_bias_scale * b_pos_ + gauss3(c_.jitter_pos_m / std::sqrt(6.0)) +
-           relock_offset_ + extra;
-    const Eigen::Vector3d dtheta = std::sqrt(2.0) * att_sigma * b_att_ + gauss3(c_.att_jitter_deg * kDeg / std::sqrt(6.0));
+    po.p = p_true + std::sqrt(2.0) * sigma * c_.pos_bias_scale * b_pos_ + gauss3(c_.jitter_pos_m) + relock_offset_ +
+           extra;
+    const Eigen::Vector3d dtheta = std::sqrt(2.0) * att_sigma * b_att_ + gauss3(c_.att_jitter_deg * kDeg);
     Eigen::Quaterniond q(truth.T_M_S.linear());
     if (dtheta.norm() > 0.0) q = q * Eigen::Quaterniond(Eigen::AngleAxisd(dtheta.norm(), dtheta.normalized()));
     po.q = q.normalized();
@@ -278,11 +296,11 @@ Frame SensorModel::step(const Truth& truth) {
 
   switch (mode_) {
     case Mode::Normal:
-      f.pose = noisyPose(biasSigmaPos(truth.T_M_S.translation().norm()), Eigen::Vector3d::Zero());
+      f.pose = noisyPose(biasSigmaPos(truth.T_M_S.translation().norm(), c_), Eigen::Vector3d::Zero());
       break;
     case Mode::DegradeRamp: {
       const double frac = std::clamp((t - t_mode_) / kDegradeRamp_s, 0.0, 1.0);
-      const double nominal = biasSigmaPos(truth.T_M_S.translation().norm());
+      const double nominal = biasSigmaPos(truth.T_M_S.translation().norm(), c_);
       f.pose = noisyPose(nominal + frac * (sigma_peak_ - nominal), frac * degrade_jump_);
       frozen_ = f.pose;
       break;

@@ -45,17 +45,29 @@ struct SensorModelConfig {
   double small_min_m = 0.15, small_max_m = 8.0, outdoor_scale = 0.72, small_emit_deg = 80;
   double hp_min_m = 0.40, hp_max_m = 21.1, outdoor_scale_1668 = 0.80, hp_emit_deg = 65;
   double frame_rate_hz = 380.0, latency_s = 1.0 / 380.0;
-  // Noise. jitter_* are the std of the SECOND DIFFERENCE of the output (how fact-check C3
-  // measured "jitter": 0.35–0.65 mm); the white noise sigma is jitter / sqrt(6).
+  // Noise. jitter_* are WHITE-noise sigmas. That is what fact-check C3's "jitter 0.35–0.65 mm"
+  // is: tools/falcon_log_analysis/pose_stats.py prints std(second difference) / sqrt(6)
+  // ("pos 2nd-diff std/sqrt6" = 0.348, 0.537, 0.652 mm on the real log), and for white noise
+  // std(second difference) = sqrt(6) sigma. (Task 7 divided by sqrt(6) a second time; fixed
+  // in Task 9, see the sima worklog.)
   double bias_tau_s = 0.5, jitter_pos_m = 0.0005, att_bias_deg = 0.4, att_jitter_deg = 0.01,
          angle_noise_rad = 0.0007;
   double pos_bias_scale = 1.0;  // multiplies biasSigmaPos(d); 0 = no position bias (tests)
+  // Position sigma (reported, and the bias's stationary sigma) vs sensor-to-map-origin
+  // distance d: piecewise linear through these points, constant below the first, the last
+  // segment's slope beyond the last. Defaults: the real indoor log's healthy worst-axis
+  // medians per distance band (0.78, 1.03, 1.70, 2.92, 3.34 cm = 4, 7, 19, 56, 73 steps of
+  // 2^-16 m^2; each table value sits mid-step, sqrt((k + 0.5) 2^-16), so the quantized-down
+  // report equals the real median). Beyond 2.3 m the log has no healthy data: the
+  // extrapolation is an assumption until the process.md §9 outdoor sweep replaces it.
+  std::vector<double> sigma_table_d_m = {0.920, 1.076, 1.497, 2.028, 2.281};
+  std::vector<double> sigma_table_m = {0.0082864, 0.0106977, 0.0172495, 0.0293619, 0.0334891};
   double relocalize_s = 3.0, degrade_rate_per_s = 1.0 / 60.0;
   uint32_t seed = 1;
 };
 
-// Position bias sigma vs sensor-to-map-origin distance d (fit to the indoor log).
-double biasSigmaPos(double d_m);  // max(0.007, 0.0125 * d_m)
+// Position sigma vs sensor-to-map-origin distance d, from c.sigma_table_* (see above).
+double biasSigmaPos(double d_m, const SensorModelConfig& c);
 
 // Quantize a variance down to a multiple of 2^-16 (as the real sensor reports it).
 double quantizeVariance(double var);
@@ -85,6 +97,8 @@ struct Frame {
 
 class SensorModel {
  public:
+  // Throws std::invalid_argument on a malformed sigma table (< 2 points, lengths differ,
+  // d not strictly increasing, or sigma <= 0).
   explicit SensorModel(SensorModelConfig c);
   Frame step(const Truth& truth);  // one sensor frame
   // falcon_interfaces InjectFault kinds; takes effect on the next step().

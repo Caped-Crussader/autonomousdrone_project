@@ -1,0 +1,25 @@
+# ros_gz_bridge parameter_bridge config for the kipa_sim worlds (plan Task 9).
+# Gazebo -> ROS only. Keys verified against /opt/ros/jazzy/lib/libros_gz_bridge.so (Jazzy).
+#
+# /model/<name>/odometry comes from the gz-sim-odometry-publisher-system in our world SDF
+# (250 Hz). Its pose is the model frame's ABSOLUTE world pose (Gazebo ENU / FLU), not
+# relative to the spawn pose; fake_kipa_node adds the x500 base_link offset (0, 0, 0.24).
+- ros_topic_name: "/clock"
+  gz_topic_name: "/clock"
+  ros_type_name: "rosgraph_msgs/msg/Clock"
+  gz_type_name: "gz.msgs.Clock"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/sim/truth/drone_odom"
+  gz_topic_name: "/model/x500_0/odometry"
+  ros_type_name: "nav_msgs/msg/Odometry"
+  gz_type_name: "gz.msgs.Odometry"
+  direction: GZ_TO_ROS
+
+# Moving pad only (Task 13: kipa_pad_platform publishes it). On the static-pad world
+# nothing publishes this gz topic, so the ROS topic simply stays silent.
+- ros_topic_name: "/sim/truth/pad_odom"
+  gz_topic_name: "/model/landing_pad/odometry"
+  ros_type_name: "nav_msgs/msg/Odometry"
+  gz_type_name: "gz.msgs.Odometry"
+  direction: GZ_TO_ROS

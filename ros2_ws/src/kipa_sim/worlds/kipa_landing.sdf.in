@@ -84,7 +84,8 @@
       <pose>@PAD_POSE@</pose>
     </include>
     <!-- The drone PX4 attaches to (PX4_GZ_MODEL_NAME=x500_0). The odometry publisher gives
-         ~250 Hz ground truth on /model/x500_0/odometry (pose relative to the spawn pose);
+         ~250 Hz ground truth on /model/x500_0/odometry (the model frame's absolute world pose,
+         not spawn-relative; base_link is 0.24 m above the model frame);
          the stock /world/<w>/pose/info is only ~49 Hz. -->
     <include>
       <uri>model://x500</uri>

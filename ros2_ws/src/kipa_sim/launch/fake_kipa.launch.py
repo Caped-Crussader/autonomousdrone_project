@@ -1,0 +1,81 @@
+"""fake_kipa.launch.py — ros_gz_bridge + fake_kipa_node (plan Task 9).
+
+Start the Gazebo world first (scripts/start_world.sh) and PX4 if you want to fly; then:
+
+    ros2 launch kipa_sim fake_kipa.launch.py
+    ros2 launch kipa_sim fake_kipa.launch.py pad_pose:="0 0 0.04 0 0 0" csv_dir:=/some/dir \
+        fault_schedule:="3.0 1 0  1.0 2 0.5"
+
+Arguments:
+  pad_pose        "x y z roll pitch yaw" of the pad link in the Gazebo world. Must match the
+                  PAD_POSE given to start_world.sh (default the same as there).
+  pad_moving      true: use /sim/truth/pad_odom instead of pad_pose (moving-pad world).
+  csv_dir         write vendor-format CSVs (pose_6dof.csv, ...) there; empty = off.
+  fault_schedule  flat triples "trigger_h_m kind duration_s ..." (kind 1 DEGRADE, 2 DROPOUT);
+                  each fires once when the sensor height first drops below trigger_h_m.
+  params_file     optional YAML with fake_kipa_node parameters (e.g. landing.yaml);
+                  the arguments above override it.
+  seed            sensor-noise seed.
+  use_bridge      start ros_gz_bridge here (false if another launch file runs it).
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def _floats(text, what):
+    parts = text.replace(',', ' ').replace('[', ' ').replace(']', ' ').split()
+    try:
+        return [float(p) for p in parts]
+    except ValueError as e:
+        raise RuntimeError(f'fake_kipa.launch.py: {what} must be numbers, got {text!r}') from e
+
+
+def _setup(context):
+    share = get_package_share_directory('kipa_sim')
+    arg = lambda name: LaunchConfiguration(name).perform(context)  # noqa: E731
+
+    pad_pose = _floats(arg('pad_pose'), 'pad_pose')
+    if len(pad_pose) != 6:
+        raise RuntimeError(f'fake_kipa.launch.py: pad_pose needs 6 numbers, got {len(pad_pose)}')
+    overrides = {
+        'use_sim_time': True,
+        'pad_pose': pad_pose,
+        'pad_moving': arg('pad_moving').lower() in ('1', 'true', 'yes'),
+        'csv_dir': arg('csv_dir'),
+        'seed': int(arg('seed')),
+        'beacons_file': os.path.join(share, 'config', 'beacons.yaml'),
+    }
+    schedule = _floats(arg('fault_schedule'), 'fault_schedule')
+    if schedule:  # an empty list cannot be typed as a double array, so only pass a real one
+        overrides['fault_schedule'] = schedule
+
+    params = []
+    if arg('params_file'):
+        params.append(arg('params_file'))
+    params.append(overrides)
+
+    actions = [Node(package='kipa_sim', executable='fake_kipa_node', name='fake_kipa_node', output='screen',
+                    parameters=params)]
+    if arg('use_bridge').lower() in ('1', 'true', 'yes'):
+        actions.insert(0, Node(package='ros_gz_bridge', executable='parameter_bridge', name='kipa_sim_bridge',
+                               output='screen',
+                               parameters=[{'config_file': os.path.join(share, 'config', 'bridge.yaml')}]))
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument('pad_pose', default_value='0 0 0.04 0 0 0'),
+        DeclareLaunchArgument('pad_moving', default_value='false'),
+        DeclareLaunchArgument('csv_dir', default_value=''),
+        DeclareLaunchArgument('fault_schedule', default_value=''),
+        DeclareLaunchArgument('params_file', default_value=''),
+        DeclareLaunchArgument('seed', default_value='1'),
+        DeclareLaunchArgument('use_bridge', default_value='true'),
+        OpaqueFunction(function=_setup),
+    ])

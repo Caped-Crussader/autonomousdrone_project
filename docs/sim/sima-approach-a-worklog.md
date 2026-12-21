@@ -1,9 +1,13 @@
-# `sima` branch worklog — simulation pipeline, approach A, Tasks 1–8
+# `sima` branch worklog — simulation pipeline, approach A, Tasks 1–10
 
 This is a running record of what Claude did on the `sima` branch, so you can compare
 it against your own parallel work. It is updated in the same commit as each task.
 
-- **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8.
+> **Session 2 (2026-12-21) added Tasks 9 and 10.** Jump to
+> [Session 2](#session-2-2026-12-21--tasks-9-and-10). It also corrects two things in
+> Task 7's sensor model (jitter units, σ vs distance); see Task 9.
+
+- **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8 (session 1) and 9–10 (session 2).
 - **Spec (binding when the plan is ambiguous):** [`process.md`](../../process.md) §2, §5–§8, §10.
 - **Evidence for sensor numbers:** [`docs/reviews/2026-12-03-fact-check-process-and-review.md`](../reviews/2026-12-03-fact-check-process-and-review.md).
 - **Branch:** `sima`, cut from `sim` at `7942835`.
@@ -727,3 +731,197 @@ Why not the other options:
 - **Suites:** `landing_core` 77/77, `kipa_sim` 37/37, 0 compiler warnings.
 - **Plan synced:** the starting thresholds, Task 4's `GateConfig` and check list, and Task 11's `landing.yaml`.
 - **Not touched:** **process.md §6**. Changing the spec is a team decision, since the gate is shared with hardware.
+
+---
+
+# Session 2 (2026-12-21) — Tasks 9 and 10
+
+Your request: "start tasks 9-10 … document everything thoroughly". This part of the worklog
+is written as I go, in the same commits as the code.
+
+## How I worked in session 2
+
+| What | Used for |
+|---|---|
+| `superpowers:executing-plans` | Continued the same progress ledger (`.superpowers/sdd/…/progress.md`, git-ignored). `task-start` printed each task's brief; every deviation got a "ruling". |
+| `superpowers:test-driven-development` | Every C++ change: tests first, build, **watch them fail**, then implement. A test that passed on its first GREEN run was mutation-tested. |
+| `superpowers:verification-before-completion` | Nothing is marked done without the real command output. The numbers below are copied from it. |
+| advisor (a second model reviewing my transcript) | Consulted before writing any code. It confirmed my suspicion about Task 7's jitter units, told me to fix the σ comparison statistic **before** flying, proposed the headless substitutes for QGC, and listed the Task 10 pitfalls (no `predict()` in the timer, bearing decimation, `landing.yaml` location). |
+| `superpowers:systematic-debugging` | Two surprises in Task 9 (below): a "1 m hover" that was really at 2.8 m, and a bag with no metadata. In both I found the cause before changing anything. |
+| Context7 (plugin) | Looked up the `ros_gz_bridge` YAML keys. It has no entry for `ros_gz`, so I read the keys out of the installed `libros_gz_bridge.so` instead. |
+| `distrobox enter px4 -- …` | Every build, test and SITL command ran inside the container. |
+
+**Things I deliberately did not touch:**
+- **`~/Code/PX4-Autopilot`.** Every SITL run used a private PX4 working directory (`px4 -d -w <run dir>`, see `tools/sitl_headless/`). I checked after the runs that `rootfs/parameters.bson` (md5 `424064a9…`) and `dataman` are byte-identical, and that no new log folder appeared.
+- **Your simulations.** Before every session I checked that no Gazebo, PX4, agent or ROS launch of yours was running, and that UDP 8888 was free.
+- **`process.md`.** It is the team's spec.
+
+## Task 9 — `fake_kipa_node`, bridge, fidelity check
+
+**Files:**
+- New in `ros2_ws/src/kipa_sim/`:
+  - `include/kipa_sim/fake_kipa_core.hpp`, `src/fake_kipa_core.cpp`, `test/test_fake_kipa.cpp` (the ROS-free core);
+  - `src/fake_kipa_node.cpp`, `config/bridge.yaml`, `launch/fake_kipa.launch.py`;
+  - `scripts/fly_pattern.py`, `FIDELITY.md`.
+- New elsewhere: `tools/sitl_headless/{README.md,session.sh,check_step2.py}`.
+- Modified:
+  - `kipa_sim`'s `sensor_model.{hpp,cpp}`, `test_sensor_model.cpp`, `test_roundtrip.cpp`, `CMakeLists.txt`, `package.xml`, and the `worlds/kipa_landing.sdf.in` comment;
+  - `tools/falcon_log_analysis/run_all.sh` and `pose_stats.py`;
+  - the plan (Task 7 text synced).
+
+### 1. Two corrections to Task 7's sensor model (found before the fidelity flight)
+
+I ran the real-log tool on `Raw/raw_csv` first, to know what the fake has to match. That
+showed two problems, which the fidelity gate would have caught after a wasted flight.
+
+**(a) Jitter was ~2.4× too smooth (Task 7 Ruling 1 was half wrong).**
+- `pose_stats.py` prints the jitter line as `pos 2nd-diff std/sqrt6 (mm) [0.348 0.537 0.652]`. That is exactly fact-check C3's "0.35–0.65 mm". So C3's number is the std of the second difference **divided by √6**, which for white noise is the white σ itself.
+- Task 7 read it as the raw second-difference std, and divided by √6 again. The fake's white σ was therefore 0.5/√6 = 0.20 mm.
+- **Fix:** `jitter_pos_m` and `att_jitter_deg` are now white σ (no /√6).
+- **Test:** `Noise.JitterSmall` now computes the tool's own statistic and requires [0.3, 1.0] mm, the band Task 9 Step 4 uses.
+  - RED: `actual 0.000203 / 0.000204 / 0.000215 vs 0.0003` on the three axes.
+  - GREEN: the fidelity flight measured (0.498, 0.499, 0.496) mm.
+- **What still stands from Ruling 1:** the *smooth* bias. On the correct statistic the plan's single-OU bias gives ~0.9 mm at 1 m, against 0.35–0.65 mm in the log. The smooth bias plus 0.5 mm white gives 0.5 mm.
+
+**(b) σ vs distance did not match the log, so I fixed the comparison statistic before flying.**
+- **The problem.** The plan's `biasSigmaPos = max(0.007, 0.0125·d)` was +47 % at 0.6–1.0 m and +31 % at 1.0–1.4 m against the real log. Task 9 Step 4 allows ±30 %.
+- **The spec.** process.md §10 says "~0.7 cm at < 1.2 m … scaled from measured points".
+- **The fix.** σ(d) is now a table (`SensorModelConfig::sigma_table_d_m` / `sigma_table_m`), linear between points, constant below the first, and continuing the last segment's slope beyond the last.
+- **The defaults** are the real log's **healthy worst-axis medians** per 0.4 m band:
+
+  | d (band median) | 0.920 m | 1.076 m | 1.497 m | 2.028 m | 2.281 m |
+  |---|---|---|---|---|---|
+  | real σ, worst axis | 0.78 cm | 1.03 cm | 1.70 cm | 2.92 cm | 3.34 cm |
+  | (2⁻¹⁶ variance steps) | 4 | 7 | 19 | 56 | 73 |
+
+  - **Healthy** means more than ~1 s from any σ > 10 cm episode. This reproduces session 1's σ-gate table exactly.
+  - **Quantization trap.** Those medians are exact 2⁻¹⁶ variance levels, and the model floors σ². A table value of exactly 0.78 cm would report 3 steps, i.e. 0.68 cm, 13 % low. So each table value sits in the middle of its step, `sqrt((k + 0.5)·2⁻¹⁶)`, and the floored report equals the real median.
+  - **Worst axis, isotropic.** The gate tests the worst axis, so the fake uses that value on all three axes. On the log's smaller axes it is noisier than reality, which is the conservative direction (Review Focus #1).
+  - **Beyond 2.3 m there is no healthy real data.** The extrapolation, 1.63 cm/m and 7.8 cm at 5 m, is an assumption until the §9 outdoor sweep. A fixed 5 cm gate now rejects the fake above ~3.3 m (it was ~4 m), close to the real worst-axis estimate of ~3.4 m. With the sim's `sigma_pos_rel_per_m` = 0.03 the 5 m limit is 15 cm, so the fake's poses still pass there. `FakeThroughGate.HomingFloorNeedsScaledGate` still passes.
+- **Tests:**
+  - `Noise.ReportedSigmaMatchesLog` was rewritten. It expects exact variance steps: 4 and 56 at the table points, 12 between them, 4 below the table, and 397 at 5 m. Those were hand-computed with python, not with the code.
+  - New `Config.RejectsBadSigmaTable` covers a malformed table (< 2 points, unequal lengths, d not increasing, σ ≤ 0): the constructor throws.
+  - RED: the plan formula gave 8 steps at 0.92 m, and nothing threw.
+
+### 2. The ROS-free core: `fake_kipa_core`
+
+All of the node's logic sits in the ROS-free library, so it can be unit-tested. The node only
+converts messages.
+
+| Piece | Behaviour (tested) |
+|---|---|
+| `bodyFromModelOdom` | `T_W_body = T_W_model · Translation(0, 0, 0.24)`, with the offset in **model** axes, so it tilts with the airframe. The test rolls the model 10°: base_link must land at (6, 3.958324, 0.220654). Composing in world axes would give (6, 4, 0.2243). |
+| `FrameClock` | 380 Hz grid frames in (t_prev, t]. 250 Hz odometry for 1 s gives exactly frames 1…380. The first call emits nothing. Time going backwards (world reset) restarts the grid. After a long gap only the newest 38 frames (0.1 s) come out. |
+| `PoseHistory` | Lerp/slerp in a short history, not just "the last two samples". With 250 Hz odometry and 2.63 ms latency, t_f − latency often falls *before* t_{k−1}. Outside the stored span it clamps. |
+| `FaultSchedule` | `[trigger_h, kind, duration, …]`. An entry fires once, on the first time the height drops below the trigger after being at or above it, so never at take-off. A malformed list is a startup error. |
+| `FakeKipa` | On each odometry sample it produces the frames, using the truth at **t_f − latency_s**, with stamp t_f exactly on the grid. The sensor height for the schedule is −p_MS.y of the truth. A moving pad uses interpolated pad odometry, and no frames are produced until the first pad pose. |
+
+- **Tests:** `test_fake_kipa` has 13 tests, plus `RoundTrip.FakeMountMatchesLandingCore`. The fake and the controller each hold a copy of the vendor `R_BS`, and that test pins them equal.
+- **RED** was a link failure, with every function under test undefined.
+- **Mutation check.** Everything passed on the first GREEN run, so I broke two things on purpose. The original was restored byte-identical afterwards (md5 checked).
+
+  | Mutation | Caught by |
+  |---|---|
+  | No latency (`t_truth = t_f`) | `FakeKipa.FramesShowTheTruthOneLatencyBeforeTheirStamp`, `FakeKipa.MovingPadUsesInterpolatedPadOdometry` |
+  | Offset in world axes (`Translation · T`) | `Adapter.BaseLinkOffsetIsInModelAxes` |
+
+### 3. Node, bridge, launch
+
+- **`fake_kipa_node` parameters:**
+  - every `SensorModelConfig` field, under the same name, including the σ table;
+  - `base_link_in_model` [0,0,0.24], `pad_pose` [x,y,z,r,p,y], `pad_moving`, `mount_t_BS`, `beacons_file`, `csv_dir`, `fault_schedule`, `max_frames_per_odom`.
+- **Published topics:**
+  - `/falcon/pose6dof`, `/falcon/relative_angles`, `/falcon/fov_report`: `SensorDataQoS().keep_last(50)`. The stamp is the frame time t_f in sim time, and `valid` is always true.
+  - `/falcon/heartbeat`: 1 Hz, reliable. `tracking_state` is INITIALIZING until the first frame, then RUNNING.
+  - `/falcon/status`: reliable. The **real sensor's wording and codes**, from `Raw/raw_csv/status_messages.csv`: "Lost tracking, attempting to relocalize" (severity 2, layer 4, code 73) and "Locked on position" (severity 3, layer 4, code 18).
+  - `/kipa_sim/fault_active`: published on change, reliable and transient-local, so a late subscriber gets the current value.
+- **Service:** `/kipa_sim/inject_fault` returns `accepted` as `injectFault()`'s result. Two `static_assert`s tie `kFaultDegrade` and `kFaultDropout` to the generated `InjectFault` constants.
+- **`bridge.yaml`** maps `/clock`, `/model/x500_0/odometry` → `/sim/truth/drone_odom`, and `/model/landing_pad/odometry` → `/sim/truth/pad_odom`.
+  - The pad entry stays silent on the static world. Task 13 then has nothing to add.
+  - `gz topic -l` shows both `/clock` and `/world/kipa_landing/clock`. I bridge `/clock`, which does not depend on the world name.
+- **`fake_kipa.launch.py`** starts the bridge and the node. Its arguments are `pad_pose`, `pad_moving`, `csv_dir`, `fault_schedule`, `params_file`, `seed` and `use_bridge`.
+  - An empty `fault_schedule` is not passed at all, because ROS cannot type an empty list as a double array.
+
+### 4. Headless stand-ins for QGC
+
+- **`kipa_sim/scripts/fly_pattern.py`** flies a waypoint pattern in PX4 Offboard *position* mode. All `/fmu/in` messages have `timestamp = 0`. Patterns:
+  - `step2`: hover at 1 m, 1 m north, 1 m east, then an altitude sweep to 7 m;
+  - `fidelity`: 16 waypoints at sensor heights 0.7–3 m with lateral offsets.
+- **It places the sensor using ground truth.** The first version used PX4's start position, and its "1 m hover" was really at 2.82 m. That led to finding 1 below.
+- **`tools/sitl_headless/session.sh`** starts the world, PX4 (private working dir), `NAV_DLL_ACT 0` at runtime, the agent, the fake launch, a bag and the pilot, then stops everything by process group. Usage is in its README.
+
+### 5. Results
+
+**Step 2: open-loop checks.** Run with the committed `session.sh` and `check_step2.py`, drone spawned on the pad.
+
+| Check (plan) | Result |
+|---|---|
+| `ros2 topic hz /falcon/pose6dof` 375–385 Hz | **379.99 Hz** wall; 380.1 frames/s in sim time; RTF 1.000 ✅ |
+| Hover ~1 m: `y ≈ −(z_base − 0.127 − 0.04)` within 0.05 m | Sensor at 1.008 m. Healthy samples: max error **2.31 cm** ✅. One spontaneous DEGRADE episode fell inside the window: 9.97 cm while the reported σ was 56 cm. That is the modeled failure, and the gate's variance check rejects it. |
+| 1 m north → `z ≈ +1` | **+1.007 m** (truth +1.002) ✅ |
+| 1 m east → `x ≈ +1` | **+0.989 m** (truth +0.995) ✅ |
+| Altitude sweep: pose stops above ~5.8 m; 1668 still seen | Highest pose at sensor height **5.744 m** (small LEDs: 8.0 × 0.72 = 5.76 m); 1668 seen up to the top of the sweep (7.0 m) ✅ |
+
+**Fault paths, live:**
+- `ros2 service call … '{kind: 1, …}'` returns `accepted=True`; `kind: 7` returns `accepted=False`.
+- `fault_schedule:="3.0 1 0  0.8 2 0.5"` fired DEGRADE at 3.000 m and DROPOUT at 0.799 m, both on the way down.
+- The bag shows each episode as Lost → (3.0 s or 0.5 s) → Locked status messages.
+
+**Step 3: `CSV_ONLY=1`.**
+- RED first: with `CSV_ONLY=1` and BIN `none`, the old script ran step 01 and failed (`FileNotFoundError: 'none'`).
+- GREEN: it exits 0, runs only 03–08, and prints "CSV_ONLY=1: skipped 01-02 and 09-15".
+- On `Raw/raw_csv` it reproduces the fact-check: jitter (0.348, 0.537, 0.652) mm, `tan` 0.707 mrad, 1668 at (0.002, −0.0174, 0.2922).
+- Two more fixes in the same file:
+  - Relative paths now work. The script `cd`s into its own folder, so the CLAUDE.md example `run_all.sh my.bin my_csv_dir` used to fail.
+  - It is committed executable. It was 100644, so the documented command gave "Permission denied".
+- `pose_stats.py` now also prints the per-band σ table that the fidelity criterion needs.
+
+**Step 4: fidelity. PASS on all four plan criteria; details in [`kipa_sim/FIDELITY.md`](../../ros2_ws/src/kipa_sim/FIDELITY.md).**
+- `06_model_sel` picks `tan`.
+- 1668 is triangulated at (0.000, −0.015, 0.290), against a truth of (0, −0.015, 0.29).
+- σ per band: 0 %, 0 %, +24 %, +5 %, +1 %. **Close by construction**, see 1(b).
+- Jitter: 0.50 mm.
+
+The failure signature also looks like the real one:
+
+| | Peak σ | Frozen samples | Silence | Fault rate |
+|---|---|---|---|---|
+| Fake | 61 cm | 95 | 3.003 s | 1 episode per ~90 s |
+| Real log | 66–89 cm | 97 | 3.03 s | 3–4 episodes per ~94 s |
+
+### 6. Findings (things that surprised me)
+
+1. **PX4 SITL's height estimate starts ~1.8 m off and converges during the first ~20 s of flight.**
+   - With the drone standing on the pad, `vehicle_local_position.z` read −1.58 → −1.85 m. Truth: 0.
+   - It converged to within ~2 cm during the climb, with no change in `z_reset_counter`. After landing it read −0.01.
+   - **Consequence for Task 10:** a "pad altitude = home altitude" latched on the ground can be 1.8 m wrong. The bearing height must prefer the 6DOF-derived pad altitude (see Task 10).
+2. **Background jobs of a non-interactive bash ignore SIGINT.** My first session's SIGINT cleanup was a no-op, every process got SIGKILL, and `ros2 bag` left an mcap without `metadata.yaml`. `ros2 bag reindex` repaired it.
+   - **Fix:** `setsid env --default-signal=INT …`.
+   - Task 11 and 12 scripts need the same.
+3. **`fault_active` is also true during *natural* loss:** on the ground, above ~5.8 m, and below 0.245 m. That is Task 7's definition (`mode != Normal`).
+   - **For Task 12:** S3's `max_descent_while_fault_m` as written would count the bearing-only HOMING descent from 10 m, so S3 would always fail. Either the monitor ignores HOMING, or the fake separates "injected/spontaneous failure" from "out of view". I left it for Task 12.
+4. **With seed 1, the spontaneous DEGRADE happens at the same frame on every run**, ~20 s after first lock, which put it inside the Step 2 hover each time. Task 12 should give every run its own seed.
+5. **The fake fails less often than the one real log**: 1 vs 3–4 episodes per ~90 s. `degrade_rate_per_s` (1/60) is a parameter.
+
+### 7. Rulings (Task 9)
+
+Each one is: what I decided, why, and what it costs if I'm wrong.
+
+1. **Jitter units corrected (reverses half of Task 7 Ruling 1).** `jitter_*` are white σ. *Cost:* the HF noise is 2.45× the previous fake, which equals the real log.
+2. **σ(d) is a table of real healthy worst-axis medians, isotropic, with mid-step values.** The comparison statistic was fixed before flying. *Cost:* the noise beyond 2.3 m is an assumption (7.8 cm at 5 m), and the fake is conservative on the smaller axes.
+3. **The node's logic sits in the ROS-free `fake_kipa_core`, with unit tests.** The plan lists only `fake_kipa_node.cpp`. *Cost:* none; more files.
+4. **Truth is interpolated over a short history, clamped at the ends.** At most 38 frames per odometry sample; a backwards time step restarts the grid. *Cost:* none.
+5. **`fault_schedule` fires once, on the first downward crossing after being above.** A malformed list fails at startup. A refused injection is logged at WARN and not retried. *Cost:* a refused fault makes a scenario test less, silently, unless the log is read. Task 12 should check it.
+6. **Status, heartbeat and fault_active as described in section 3.** The real sensor's codes; "Locked" on the first lock too; the heartbeat on a 1 Hz wall timer. *Cost:* none.
+7. **The pad-odometry bridge entry is added now**, rather than in Task 13. *Cost:* none.
+8. **Headless substitutes for QGC:**
+   - `fly_pattern.py`, truth-placed, instead of hand-flying;
+   - `px4 -d -w <private dir>` instead of `make px4_sitl gz_x500`: the same binary, env and params, but a different working dir;
+   - a ~100 s scripted fidelity flight instead of 60 s hand-flown.
+
+   *Cost:* the motion is smoother and more level than hand-flying, so the attitude statistics are not comparable.
+9. **The Step 2 height check is judged on healthy samples**, with the fault-episode number reported as well. *Cost:* none; both numbers are shown.
+10. **`pose_stats.py` prints a per-band σ table**; this is additive output. *Cost:* none.
+11. **`run_all.sh` resolves relative paths and is committed executable.** *Cost:* none.
+12. **The plan's Task 7 text and the starting-thresholds note are synced with the corrected model.** *Cost:* none.
+13. **`tools/sitl_headless/` is committed as reference tooling.** *Cost:* it overlaps Task 11/12, which supersede it.

@@ -86,6 +86,17 @@ def judge(result, rule):
     return reasons
 
 
+def judge_run(run, result, rule):
+    """judge(), knowing from run.json what was done to the drone."""
+    if not result:
+        return ['no result.json']
+    reasons = judge(result, rule)
+    killed = any(n.get('what') == 'kill' for n in run.get('notes', []))
+    if result['outcome'] == 'offboard_lost' and not killed:  # S5 would take it for the planned kill
+        reasons.append('the landing node died by itself')
+    return reasons
+
+
 def load(path):
     try:
         with open(path) as f:
@@ -101,7 +112,7 @@ def summarize(directory):
     for d in sorted(glob.glob(os.path.join(directory, 'run_*'))):
         run, result = load(os.path.join(d, 'run.json')) or {}, load(os.path.join(d, 'result.json'))
         invalid = run.get('invalid') if run else 'run.json is missing (interrupted?)'
-        reasons = judge(result, scenario['pass']) if result else ['no result.json']
+        reasons = judge_run(run, result, scenario['pass'])
         rows.append({'run': os.path.basename(d), 'spec': run, 'result': result or {}, 'invalid': invalid,
                      'reasons': reasons})
     valid = [r for r in rows if not r['invalid']]

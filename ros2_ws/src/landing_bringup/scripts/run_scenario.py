@@ -431,10 +431,11 @@ def main():
         gusts_done, notes = fly(run, s, run_dir)
         result = summarize.load(os.path.join(run_dir, 'result.json'))
         invalid = why_invalid(run, result, flight_log_ok(run_dir), gusts_done)
-        write_json(os.path.join(run_dir, 'run.json'), {**run, 'invalid': invalid, 'notes': notes})
+        done = {**run, 'invalid': invalid, 'notes': notes}
+        write_json(os.path.join(run_dir, 'run.json'), done)
         if not invalid:
             slots.pop(0)
-        reasons = summarize.judge(result, s['pass']) if result else []
+        reasons = summarize.judge_run(done, result, s['pass'])
         print(f"{s['name']} run_{attempt:02d} ({n - len(slots)}/{n} valid, {time.monotonic() - t0:.0f} s): "
               f"{(result or {}).get('outcome', 'no result')} "
               f"{summarize.cm((result or {}).get('touchdown_error_m'))} cm "

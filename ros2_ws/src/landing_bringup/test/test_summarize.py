@@ -79,6 +79,16 @@ def test_s5_hold():
     assert judge(result(outcome='offboard_lost', offboard_loss=loss, nav_state_end=4, crashed=True), S5) == ['crashed']
 
 
+def test_s5_a_node_that_died_by_itself_is_a_failure(tmp_path):
+    # S5 accepts offboard_lost, so a crash of the landing node itself would look like a success.
+    died = result(outcome='offboard_lost', touchdown_error_m=None, nav_state_end=4,
+                  offboard_loss={'state': 'TRACK', 'h_sensor_m': 2.0, 'hold_after_s': 0.6, 'height_lost_m': 0.3})
+    killed = {'kill_node_at_s': 10.0, 'notes': [{'t': 60.0, 'what': 'kill'}]}
+    alone = {'kill_node_at_s': 10.0, 'notes': []}
+    s = write_runs(tmp_path, [(died, killed), (died, alone)], 2, S5)
+    assert [r['reasons'] for r in s['rows']] == [[], ['the landing node died by itself']]
+
+
 def test_s5c_height():
     assert judge(result(outcome='exited', touchdown_error_m=None, min_sensor_height_m=4.8), S5C) == []
     assert judge(result(outcome='exited', touchdown_error_m=None, min_sensor_height_m=4.69), S5C)

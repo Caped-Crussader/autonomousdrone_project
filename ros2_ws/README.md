@@ -115,6 +115,61 @@ be deleted at any time.
 | The drone sinks too fast, or bounces between RECOVER and HOMING just above the pad | Probably an overloaded computer: PX4 then misses sensor samples. In the distrobox, check the flight log with `python3 tools/sitl_headless/check_ekf_gaps.py sim_runs/px4/<date>/log/*/*.ulg`, and don't build or run other heavy jobs while the sim flies. |
 | `state -> SEARCH`, then `EXIT` after 30 s | The sensor cannot see the pad. From the normal start, 7 m to the side, hover between about 5 and 15 m: higher is out of the homing beacon's range, lower is outside the field of view. |
 | The drone lands beside the pad | `pad_pose` differs between terminals 1 and 3. |
+| `state -> COMMIT`, then `state -> RECOVER`, and it climbs again | Something pushed it more than 10 cm off the pad centre in the final descent, so it tries again (`commit_abort_exy_m` in `landing.yaml`). |
+
+## Automatic landing scenarios
+
+`run_scenario.py` flies a scenario many times without anyone watching, and says whether it passed. The
+latest results are in [`sim_runs/README.md`](../sim_runs/README.md).
+
+```bash
+distrobox enter px4
+source ros2_ws/env.sh
+ros2 run landing_bringup run_scenario.py s1_nominal --runs 1 --out sim_runs/try1    # one landing, about 1 minute
+ros2 run landing_bringup run_scenario.py s1_nominal                                 # all 20, about 20 minutes
+ros2 run landing_bringup summarize.py sim_runs/s1_nominal                           # show the verdict again
+```
+
+It starts and stops everything itself (Gazebo, PX4, the launch file, the recording), so close your own sim
+first. Leave the computer alone while it flies: a run in which PX4 missed sensor samples does not count and
+is flown again.
+
+| Scenario | What happens | Passes if |
+|---|---|---|
+| `s1_nominal` | Normal landing, four headings | On the pad, less than 10 cm from the centre |
+| `s2_envelope` | Starts 12 m up and 9 m to the side | On the pad |
+| `s3_faults` | The sensor fails at 3.0, 1.0 and 0.4 m | Stops descending at once; lands on the pad or gives up cleanly |
+| `s4_gust` | 8 N sideways for 2 s in TRACK, and again when COMMIT starts | On the pad |
+| `s5_node_kill` | The landing node is killed at a random moment | PX4 is in Hold within 1 s, no crash |
+| `s5c_no_6dof` | 6DOF never locks | Gives up, and never goes below 4.7 m |
+
+- **Results:** `sim_runs/<scenario>/run_NN/` holds `result.json` (what happened), `run.json` (what was
+  planned), a rosbag, the PX4 flight log and all program logs. Git ignores them. Nothing is overwritten:
+  delete the folder or give another `--out`.
+- **Scenarios** are the YAML files in `src/landing_bringup/config/scenarios/`. The start of
+  `run_scenario.py` explains every key, the start of `summarize.py` every pass rule.
+- **"On the pad"** means less than 18 cm from the centre, so that the skids are fully on the board.
+
+### S5b: RC loss and pilot override (by hand)
+
+Needs QGroundControl and your hands on the sticks. Do each part in a new flight. Nobody has done this
+test yet; please note the result in `sim_runs/README.md`.
+
+1. Start the three terminals as above, but terminal 2 with RC loss switched on:
+
+   ```bash
+   PX4_PARAM_COM_RCL_EXCEPT=0 ros2_ws/src/landing_bringup/scripts/start_px4.sh
+   ```
+
+2. In QGC, switch on the **virtual joystick** (Application Settings → Fly View; in older
+   versions → General). Two sticks appear in the Fly view.
+3. Take off to 10 m, change to Offboard, and wait for `state -> TRACK` in terminal 3. Then:
+
+| Part | Do this in TRACK | Expected |
+|---|---|---|
+| RC loss | Switch the virtual joystick off | Terminal 3: `state -> IDLE`. PX4 holds for 5 s, then changes to Return. |
+| Stick override | Push a stick far to one side | PX4 changes to Position mode at once, and you fly. Terminal 3: `state -> IDLE`. |
+| Mode switch | Change to Position, move away a little, change back to Offboard | `state -> IDLE`, then `state -> SEARCH`, and it lands on the pad. |
 
 ## Test
 

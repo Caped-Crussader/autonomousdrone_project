@@ -1,4 +1,4 @@
-# `sima` branch worklog — simulation pipeline, approach A, Tasks 1–11
+# `sima` branch worklog — simulation pipeline, approach A, Tasks 1–12
 
 This is a running record of what Claude did on the `sima` branch, so you can compare
 it against your own parallel work. It is updated in the same commit as each task.
@@ -12,8 +12,10 @@ it against your own parallel work. It is updated in the same commit as each task
 > rule for S3 (Task 12) and its flights are in [S3 pass rule](#s3-pass-rule-from-three-fault-flights-2026-12-22).
 > **Session 4 (2026-12-22) added Task 11**, the one-command launch: see
 > [Task 11](#task-11--landing_bringup-one-command-sim-launch-2026-12-22).
+> **Session 5 (2026-12-22) added Task 12**, the automatic scenarios, and one change to the landing
+> behaviour that needs sign-off: see [Task 12](#task-12--automated-scenarios-s1s5c-and-evaluator).
 
-- **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8 (session 1), 9–10 (session 2) and 11 (session 4).
+- **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8 (session 1), 9–10 (session 2), 11 (session 4) and 12 (session 5).
 - **Spec (binding when the plan is ambiguous):** [`process.md`](../../process.md) §2, §5–§8, §10.
 - **Evidence for sensor numbers:** [`docs/reviews/2026-12-03-fact-check-process-and-review.md`](../reviews/2026-12-03-fact-check-process-and-review.md).
 - **Branch:** `sima`, cut from `sim` at `7942835`.
@@ -1333,3 +1335,89 @@ body 0.377 m above the ground, which is 0.15 + 0.227 m.
 **First landing with QGC** (by you, 14:15, still on the old pad): 2.8 cm from the centre, no estimator
 gaps in the last 40 s. Before it, the node had given up five times (SEARCH → EXIT), because the drone
 hovered at about 42 m. Beacon 1668 reaches 16.9 m in the sim. The README now lists this.
+
+---
+
+# Session 5 (2026-12-22) — Task 12
+
+## Task 12 — automated scenarios S1–S5c and evaluator
+
+Your request: "complete task 12". Base commit `bc22c23`.
+
+**Result:** all six automatic scenarios pass, 20 flights each: 120 of 120, none repeated. S5b (by hand) is still open. S4 passes only with a new behaviour that needs your sign-off. How to use it:
+[`ros2_ws/README.md`, "Automatic landing scenarios"](../../ros2_ws/README.md#automatic-landing-scenarios).
+Results: [`sim_runs/README.md`](../../sim_runs/README.md).
+
+### 1. Your attention
+
+1. **New behaviour, needs the team's sign-off: COMMIT can climb back.** process.md §8 says there is no abort in COMMIT. With that rule S4 cannot pass: the drone crashed (section 4). It now goes to RECOVER when it is more than 10 cm off the pad centre and still at least 5 cm above touch-down. Losing the sensor alone still never aborts. The C++ default is off (= §8); `landing.yaml` switches it on (`commit_abort_exy_m: 0.10`, 0 = off). process.md is unchanged.
+2. **S4 covers a gust at the start of COMMIT, not every gust.** The same 8 N starting 0.6 s later, or while the drone already stands on the pad, still blows it off the pad, and it crashes. PX4 keeps the motors running for about 3.6 s on the pad until it reports `landed`. The way out is a faster motor stop after contact, which is open item O2 in process.md. 8 N is a strong gust: it pushes this 2 kg drone sideways at 4 m/s².
+3. **S5b (RC loss, stick override) is not done.** It needs QGC and a person. The steps are in the README, but nobody has tried them yet.
+4. **The S3 limits and the 18 cm on-pad rule are still pending sign-off.** The 20 flights confirm the limits. The closest was 4.5 cm lost at 0.4 m (limit 5 cm), of which only 2.8 cm belong to the reaction (section 5).
+5. **Two files had been saved from old editor tabs.** At 14:49 the plan and `ros2_ws/README.md` were overwritten with old versions by a Markdown formatter. Apart from formatting they equalled commits `7531351` and `1880825`, so they would have undone the S3 limits, the 18 cm rule and the Task 11 text. At your request I restored the committed versions; nothing of yours was lost.
+
+### 2. What was built
+
+| File (`landing_bringup/`) | What it does |
+|---|---|
+| `scripts/run_scenario.py` | Flies a scenario N times. Per run: world, PX4, launch, rosbag, monitor, pilot; then gusts or the kill; then stops everything. |
+| `scripts/test_pilot.py` | Waits for PX4, arms, takes off, switches to Offboard. Repeats a command that PX4 refuses. |
+| `scripts/landing_monitor.py` | Watches one landing against Gazebo's true positions and writes `result.json`. It judges nothing. |
+| `scripts/summarize.py` | Compares the results with the pass rule and prints the verdict and a table. |
+| `config/scenarios/*.yaml` | The six scenarios, each with its pass rule. A test compares them with the plan. |
+| `landing_core` FSM, `landing.yaml` | The climb out of COMMIT. |
+
+### 3. Tests
+
+- **276 tests, 0 failures:** `landing_core` 82, `landing_offboard` 37, `kipa_sim` 57, `landing_bringup` 100; `test_env.sh` and `test_session.sh` OK.
+- The logic of the monitor, pilot, summarizer and runner is ROS-free, so it is tested in 2 s without a simulator, on made-up flights.
+- **Do the tests catch mistakes?** I broke copies of the scripts in 25 ways. 23 were caught; for the other two I improved the tests, and now they are caught, too.
+- **A gap my own review found:** S5 would have counted a landing node that crashes by itself as a pass. Now it is a failure (RED → GREEN, after the batch). The verdicts of the 120 flights, computed again with it, are the same, and one more S5 flight with the final runner passed.
+- **A bug the tests found:** the monitor took the height at which the node died 0.16 s too late.
+- **Is the monitor right?** On the first flight it agreed with the independent `check_landing.py` on the height and distance at every state change.
+
+### 4. S4: why it crashed, and the fix
+
+First S4 flight, gust at the start of COMMIT (seed 400):
+
+| After the gust starts | Off the centre | Sensor height | What the controller does |
+|---|---|---|---|
+| 0.3 s | 0.15 m | 0.30 m | keeps descending at 0.35 m/s |
+| 0.5 s | 0.39 m | 0.25 m | keeps descending |
+| 1.3 s | 1.46 m | 0.05 m | is beside the pad, tilted by 28° |
+| 2.7 s | 1.6 m | – | flips: on the ground, but still steering back to the pad |
+
+- **PX4 cannot hold against it.** It needs time to tilt, and by then the drone is off the pad. No value in `landing.yaml` changes that.
+- **The controller knew.** At 0.5 s its position estimate was within 4 cm of the truth, with the drone 39 cm off. It just did not use it, because COMMIT descends at a fixed rate.
+- **The spec contradicts itself here:** §8 "no abort", §10 S4 "cone gate holds altitude; still on the pad".
+- **Fix:** COMMIT → RECOVER (climb, find the pad again, land again). With the same seed the drone climbs from 0.30 m and lands 3.5 cm from the centre.
+- **It does not fire without need:** 20 climbs in the 20 S4 flights, none in the other 100.
+- **Why it stops 5 cm above touch-down:** in COMMIT the blind estimate drifts, by up to 9 cm sideways and 7 cm in height (first 10 S1 flights). A climb then would be an unwanted take-off. Once the sensor has been below 0.15 m, the climb is off for the rest of that COMMIT.
+- Tests: `Fsm.Commit*` (5 new; the 2 that ask for a climb were RED before the fix, the other 3 say when it must not climb). The plan's `CommitHasNoAbortOnSensorLoss` is unchanged.
+
+### 5. Results of the full batch
+
+The table is in [`sim_runs/README.md`](../../sim_runs/README.md), with what the results do *not* show. Raw data on this computer: `sim_runs/t12/full/` (3.5 GB, can be deleted).
+
+Behind the numbers:
+
+- **S3, 4.5 cm lost at 0.4 m (run 6):** the reaction cost 2.8 cm. The rest is slow drift: with the command "no vertical speed", the drone sinks at about 0.5 cm/s for the 3.5 s until the sensor is back.
+- **S3, 10.0 cm touchdown error (run 9), the widest landing:** after the DROPOUT at 0.4 m the estimate was 9 cm off for a moment. The drone corrected, and entered COMMIT 1 cm off the centre but moving at 10 cm/s, just inside the limit (`commit_vrel_m_s: 0.10`). It then drifted for the 0.75 s to the pad. If S3 landings should be tighter, that limit is the one to lower.
+- **S5, height lost before Hold:** up to 1.07 m in HOMING and 0.79 m in TRACK. PX4 follows the last command for `COM_OF_LOSS_T` (0.5 s), then brakes. Below 0.6 m it was 8 cm at most, because the descent is slow there.
+- **The computer kept up in all flights:** the longest estimator gap was 24 ms (30 ms would make a run invalid).
+- **PX4 tree untouched:** `parameters.bson` and `dataman` have the same checksums as before.
+
+### 6. Rulings (Task 12)
+
+1. **I followed the committed plan (`bc22c23`), not the version in your working copy.** *Cost:* none, see "Your attention" 5.
+2. **COMMIT may climb out when blown off the pad.** *Cost if wrong:* a needless climb and a second approach; or the team keeps "no abort", and then S4 needs a weaker gust.
+3. **`kill_node_at_s` counts from Offboard, and S5 draws from 1–24 s.** The plan says 10–40 s, but not from when. A landing lasts about 25 s after Offboard, so later kills would test nothing. *Cost:* none.
+4. **A gust names the state it belongs to.** "During COMMIT" cannot be hit with a fixed time. *Cost:* none.
+5. **Gusts are sent from Python, not with `gz topic`.** I tried the plan's command: it works, but takes 0.9 s to start, longer than the 0.75 s from COMMIT to the pad. *Cost:* none.
+6. **Some runs are invalid and are flown again,** with the same setup and a new seed: PX4 missed sensor samples, Offboard was never engaged, or a planned fault, gust or kill did not happen. This is decided without looking at whether the run passed, and the summary lists every one. *Cost:* extra flights.
+7. **One more outcome, `offboard_lost`,** for S5, and more fields in `result.json` than the plan lists. *Cost:* none.
+8. **"No crash" means** never tilted beyond 60° and never touched down faster than 1 m/s. The plan does not define it. A crash fails every scenario, not only S5. *Cost:* a crash that does neither would be missed.
+9. **A fault that ends in COMMIT before the reaction limit has passed is not a late reaction.** The S3 rule did not cover this case. *Cost:* none; the outcome check covers the landing.
+10. **The pilot switches to Offboard 0.5 m below the take-off altitude, while still climbing,** as the plan says. It goes by PX4's height, which is still settling then: the true start was 7.8–9.4 m instead of about 9.5 m in S1, and 9.7–11.5 m in S2. *Cost:* S2 starts a little inside the edge of the envelope.
+11. **The plan's text is unchanged.** Rulings 3, 4, 7 and 8 differ from its wording. *Cost:* until it is synced, read it together with this list.
+12. **The final review is a self-review.** Claude Code allows subagents only if you ask for them. *Cost:* weaker than a fresh pair of eyes.

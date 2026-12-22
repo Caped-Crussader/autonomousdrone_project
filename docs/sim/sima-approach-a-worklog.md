@@ -8,7 +8,8 @@ it against your own parallel work. It is updated in the same commit as each task
 > Task 7's sensor model (jitter units, σ vs distance); see Task 9.
 > **2026-12-22:** the final review of Tasks 9–10 found a critical bug and changed the landing
 > controller. Its results, and every claim below that turned out wrong (marked ✎), are in
-> [Final review of Tasks 9–10](#final-review-of-tasks-910-and-the-fixes-2026-12-22).
+> [Final review of Tasks 9–10](#final-review-of-tasks-910-and-the-fixes-2026-12-22). The new pass
+> rule for S3 (Task 12) and its flights are in [S3 pass rule](#s3-pass-rule-from-three-fault-flights-2026-12-22).
 
 - **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8 (session 1) and 9–10 (session 2).
 - **Spec (binding when the plan is ambiguous):** [`process.md`](../../process.md) §2, §5–§8, §10.
@@ -903,7 +904,7 @@ The failure signature also looks like the real one:
    - **Fix:** `setsid env --default-signal=INT …`.
    - Task 11 and 12 scripts need the same.
 3. **`fault_active` is also true during *natural* loss:** on the ground, above ~5.8 m, and below 0.245 m. That is Task 7's definition (`mode != Normal`).
-   - **For Task 12:** S3's `max_descent_while_fault_m` as written would count the bearing-only HOMING descent from 10 m, so S3 would always fail. Either the monitor ignores HOMING, or the fake separates "injected/spontaneous failure" from "out of view". I left it for Task 12.
+   - **For Task 12:** S3's `max_descent_while_fault_m` as written would count the bearing-only HOMING descent from 10 m, so S3 would always fail. Either the monitor ignores HOMING, or the fake separates "injected/spontaneous failure" from "out of view". I left it for Task 12. ✎ Now specified in the plan, see [S3 pass rule](#s3-pass-rule-from-three-fault-flights-2026-12-22).
 4. **With seed 1, the spontaneous DEGRADE happens at the same frame on every run**, ~20 s after first lock, which put it inside the Step 2 hover each time. Task 12 should give every run its own seed.
 5. **The fake fails less often than the one real log**: 1 vs 3–4 episodes per ~90 s. `degrade_rate_per_s` (1/60) is a parameter.
 
@@ -1131,6 +1132,74 @@ All flights are headless SITL, from about 10 m up and 7.2 m to the side. `rearm_
 ### Your attention
 
 1. **`pad_altitude_from_home: false` is for the sim only.** SITL sets home with an error of 0.2–1.9 m, so the spec's rule cannot work there. On hardware, leave it at its default (`true`) and measure `pad_below_home_m` (body height at rest minus pad-top height). The consequence is that the sim does not exercise the hardware path; only unit tests do.
-2. **For Task 12, S3 as written will probably fail.** In the reviewer's harness, a fault injected at 3.0 m costs 0.25–0.32 m of altitude, against S3's limit of 0.10 m: 60 ms until the descent stops, plus braking from 0.8 m/s. Either lower `track_descent_max_m_s` or revisit the limit.
+2. **For Task 12, S3 as written will probably fail.** In the reviewer's harness, a fault injected at 3.0 m costs 0.25–0.32 m of altitude, against S3's limit of 0.10 m: 60 ms until the descent stops, plus braking from 0.8 m/s. Either lower `track_descent_max_m_s` or revisit the limit. ✎ Settled the same day with real SITL flights (0.15–0.19 m, not 0.25–0.32 m), see the next section.
 3. **For Task 12, S4:** a gust during COMMIT is flown blind and without an abort, as the spec says. The reviewer's crude wind model missed the pad by 0.7–1.2 m at 8 N. Only S4 will tell.
 4. **Something to look at with the team:** PX4 takes about 3.7 s on the pad to report `landed`. Until then the node keeps pushing down. That is fine on a static pad, less so on a moving one.
+
+---
+
+## S3 pass rule, from three fault flights (2026-12-22)
+
+You asked what I would suggest for S3, then told me to write it into the plan. This changes
+documents only: no code and no tuning value.
+
+**Decision:** keep the 0.8 m/s TRACK descent, and replace S3's single limit (0.10 m of altitude
+lost during a fault) with a reaction-time check plus altitude limits that tighten towards the
+pad. **It loosens a pass criterion, so the team should sign it off.**
+
+### The flights
+
+Three headless SITL landings from about 10 m, with faults injected on the way down, using the
+code of commit `30dc25e`:
+
+| Run | Seed | `fault_schedule` | Descent cap |
+|---|---|---|---|
+| `s3_a` | 11 | `3.0 1 0 1.0 2 0.5 0.4 1 0` | 0.8 m/s |
+| `s3_b` | 12 | `3.0 2 0.5 1.0 1 0 0.4 2 0.5` | 0.8 m/s |
+| `s3_a_slow` | 11 | as `s3_a` | 0.5 m/s (`-p track_descent_max_m_s:=0.5`) |
+
+Kind 1 is DEGRADE: σ ramps up over 0.3 s, then the position freezes, then nothing. Kind 2 is
+DROPOUT: no pose for 0.5 s. To repeat one, use the landing recipe in
+[`tools/sitl_headless/README.md`](../../tools/sitl_headless/README.md), add `seed:=…` and
+`fault_schedule:="…"`, and add `/kipa_sim/fault_active` to `BAG_TOPICS`.
+
+| Run | Fault | At | Sinking at | Descent command ended after | Altitude lost |
+|---|---|---|---|---|---|
+| `s3_a` | DEGRADE | 2.99 m | 0.81 m/s | 104 ms | **18.5 cm** |
+| `s3_b` | DROPOUT | 3.00 m | 0.81 m/s | 64 ms | **15.0 cm** |
+| `s3_b` | DEGRADE (spontaneous) | 2.07 m | 0.82 m/s | 88 ms | 17.1 cm |
+| `s3_a` | DROPOUT | 1.00 m | 0.32 m/s | 64 ms | 5.4 cm |
+| `s3_b` | DEGRADE | 1.00 m | 0.37 m/s | 92 ms | 8.5 cm |
+| `s3_a` | DEGRADE | 0.40 m | 0.10 m/s | 84 ms | 2.1 cm |
+| `s3_b` | DROPOUT | 0.40 m | 0.10 m/s | 64 ms | 2.0 cm |
+| `s3_a_slow` | DEGRADE | 3.00 m | 0.50 m/s | 76 ms | 9.7 cm |
+| `s3_a_slow` | DROPOUT | 1.00 m | 0.36 m/s | 72 ms | 6.3 cm |
+| `s3_a_slow` | DEGRADE | 0.40 m | 0.10 m/s | 80 ms | 0.9 cm (COMMIT after 0.10 s) |
+
+- The node never commanded a descent again during a fault (0 setpoints in all ten).
+- All three landed: 0.7, 6.3 and 0.7 cm from the pad centre.
+
+### What it means
+
+1. **The controller does what the spec asks; the old limit left no room for physics.** Of the 15 cm lost to the DROPOUT at 3 m, about 5 cm go by before the command stops, and about 10 cm are PX4 braking. Earlier flights without faults agree: when the cone gate stopped a 0.8 m/s descent, the drone sank another 9.5–10.5 cm.
+2. **These flights did not hit the worst case.** A DEGRADE is noticed when its σ crosses the gate (9 cm at 3 m). With the model's lowest σ peak (15 cm) that takes ~0.13 s, plus 60 ms of freshness and one 20 ms tick: ~0.21 s. **Estimated** worst case: ~27 cm lost at 3 m, ~10 cm at 1 m, ~3 cm at 0.4 m. The new limits (0.30, 0.15, 0.05 m) sit just above these.
+3. **Flying slower is the expensive way out.** The same estimate gives ~16 cm at 0.5 m/s, so the 9.7 cm above was luck. Staying under 10 cm needs ~0.3 m/s, about 8 s more per landing.
+4. **The reviewer's harness was pessimistic** (0.25–0.32 m in every run), but its conclusion was right: S3 could not pass as written.
+5. **A DEGRADE at 0.4 m can end in COMMIT.** In `s3_a_slow` the node committed 0.10 s after the fault began. COMMIT needs an estimate younger than 60 ms, so the gate was still accepting samples early in the ramp. The landing was good (0.7 cm). S3's outcome check covers this case, not the fault interval, which ends at COMMIT.
+
+### What changed in the plan (Task 12)
+
+- **S3 pass row and a new "S3 limits" table:** reaction ≤ 0.10 s (DROPOUT) or ≤ 0.25 s (DEGRADE), no new descent, and the altitude limits above.
+- **`landing_monitor.py`:** `max_descent_while_fault_m` is replaced by one record per fault. An interval starts only when `fault_active` turns true in TRACK. Otherwise the normal HOMING descent, with the pad still out of 6DOF range, counts as a fault (Task 9, finding 3).
+- **A missing fault is not a pass:** a run that lands must have one record per scheduled fault. Otherwise a fault that never fired would look like a success.
+- **Seeds:** run i uses `seed + i`. With one fixed seed, all 20 runs would repeat the same faults (Task 9, finding 4).
+- **S3 scenario:** spontaneous faults off (`degrade_rate_per_s: 0.0`), and the two schedules above in turn.
+- **`process.md` is unchanged:** its S3 wording ("never descends on bad data; recovers or exits cleanly") is what the new rule tests.
+
+**Check of the rule itself.** I ran it as worded in the plan on the three recordings. It picks out
+the 10 faults, leaves out the other 5 times `fault_active` turned true, and all 10 are within the
+limits. It also matched the spontaneous fault at 2.07 m to the 3.0 m entry, which is why S3 must
+switch spontaneous faults off.
+
+*Cost if I'm wrong:* the limits rest on one or two faults per case and an estimate. If the 20
+runs come close to a limit, look at the bags before changing the number.

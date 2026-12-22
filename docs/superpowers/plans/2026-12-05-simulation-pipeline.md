@@ -784,29 +784,35 @@ Steps:
 **Interfaces:**
 - **Scenario YAML:**
   - `world`, `pad_pose`, `drone_spawn_pose` (the S1 yaw sweep uses 0, 90, 180, 270)
-  - `takeoff_alt_m`, `runs`, `seed`, `timeout_s`
-  - `fault_schedule`
+  - `takeoff_alt_m`, `runs`, `seed`, `timeout_s`. Run i uses `seed + i`: with one seed for all runs, every run repeats the same "random" faults, jumps and noise.
+  - `fault_schedule`: flat triples `trigger_h_m kind duration_s` (kind 1 DEGRADE, 2 DROPOUT), or a list of such schedules, which the runs take in turn
   - `gust: {start_s, duration_s, force_n: [fx,fy,fz]}`
   - `kill_node_at_s`
   - `px4_params: {NAME: value}` (applied like `start_px4.sh`: a value equal to the firmware default must be set at runtime, not via `PX4_PARAM_*`)
   - `sensor_overrides: {...}` (e.g. S5c sets `outdoor_scale: 0.4`, so 6DOF never locks above the 5 m floor)
 - **`test_pilot.py`** (rclpy): wait for `home set`-equivalent (local position `xy_valid`) → send arm (400, p1=1) → `VEHICLE_CMD_NAV_TAKEOFF` (22) and wait until altitude ≥ `takeoff_alt_m − 0.5` → `DO_SET_MODE` Offboard (176, p1=1, p2=6). All with `timestamp=0`.
 - **`landing_monitor.py`** (rclpy, sim time):
-  - Subscribes to `/sim/truth/drone_odom`, `/sim/truth/pad_odom` (or uses `pad_pose`), `/fmu/out/vehicle_land_detected`, `/landing/state` and `/kipa_sim/fault_active`.
+  - Subscribes to `/sim/truth/drone_odom`, `/sim/truth/pad_odom` (or uses `pad_pose`), `/fmu/out/vehicle_land_detected`, `/landing/state`, `/kipa_sim/fault_active` and `/fmu/in/trajectory_setpoint` (the commanded descent).
   - Writes `result.json`:
 
     ```json
     {outcome: landed_on_pad|landed_off_pad|exited|timeout,
-     touchdown_error_m, max_descent_while_fault_m, states_visited, duration_s}
+     touchdown_error_m, states_visited, duration_s,
+     faults: [{trigger_h_m, kind, descent_stop_s, descent_resumed, descent_m}]}
     ```
   - `touchdown_error_m` = horizontal distance from drone `base_link` to the pad centre at the first `landed`. `landed_on_pad` iff the error < 0.40 m (skids inside the 1 m plate).
-  - `max_descent_while_fault_m` = the largest altitude loss in any interval where `fault_active` was true while the state was not COMMIT.
+  - `faults` has one entry per injected fault (changed 2026-12-22, see S3 below).
+    - **Interval:** it starts when `fault_active` turns true **while the state is TRACK**, and ends when `fault_active` turns false or the state becomes COMMIT or IDLE. `fault_active` alone is not enough: it is also true whenever the pad is simply out of view, so the normal HOMING descent from 10 m would count as a fault.
+    - `trigger_h_m`, `kind`: the `fault_schedule` entry whose height is nearest to the true sensor height at the start.
+    - `descent_stop_s`: time until the first setpoint that does not command a descent (`velocity[2]` ≤ 0, or NaN = position hold).
+    - `descent_resumed`: true if any later setpoint in the interval commands a descent again.
+    - `descent_m`: the largest true altitude loss within the interval.
 - **`run_scenario.py SCENARIO.yaml --out sim_runs/<name>/`:**
   - Per run: start the world, PX4 (headless, scenario params, real time — leave `PX4_SIM_SPEED_FACTOR` unset), the launch, the monitor and the test pilot.
   - Apply the gust with `gz topic -t /world/kipa_landing/wrench/persistent -m gz.msgs.EntityWrench -p 'entity: {name: "x500_0::base_link", type: LINK}, wrench: {force: {x: FX, y: FY, z: FZ}}'` and clear it with `/wrench/clear`. **Verify this syntax** with one manual run first; if it doesn't move the drone, check `gz topic -i -t /world/kipa_landing/wrench/persistent`.
   - Kill `landing_offboard_node` at `kill_node_at_s`.
   - Tear everything down with process-group kills.
-  - Save `result.json` + `ros2 bag record -o bag /falcon/pose6dof /landing/state /landing/pad_rel /fmu/out/vehicle_local_position_v1 /sim/truth/drone_odom`.
+  - Save `result.json` + `ros2 bag record -o bag /falcon/pose6dof /landing/state /landing/pad_rel /fmu/out/vehicle_local_position_v1 /sim/truth/drone_odom /kipa_sim/fault_active /fmu/in/trajectory_setpoint`.
 - **`summarize.py sim_runs/<name>`:** a table of outcome counts, touchdown error mean/max, and pass/fail against the matrix below.
 
 **Pass criteria** (process.md §10; 20 runs each unless noted):
@@ -815,11 +821,25 @@ Steps:
 |---|---|
 | S1 | all `landed_on_pad`, touchdown error < 0.10 m |
 | S2 (12 m alt, drone spawned 9 m horizontal) | all `landed_on_pad` |
-| S3 (faults at 3.0 / 1.0 / 0.4 m, DEGRADE and DROPOUT) | `max_descent_while_fault_m < 0.10` and outcome ∈ {`landed_on_pad`, `exited`} |
+| S3 (faults at 3.0 / 1.0 / 0.4 m, DEGRADE and DROPOUT) | For every injected fault: reaction and altitude loss within the **S3 limits** below. Outcome ∈ {`landed_on_pad`, `exited`} |
 | S4 (gust 8 N lateral for 2 s during TRACK, and again during COMMIT) | all `landed_on_pad` |
 | S5 (node killed at random 10–40 s) | PX4 `nav_state` becomes 4 (Hold) within 1 s, no crash |
 | S5c | outcome `exited`, minimum sensor height ≥ 4.7 m |
 | S5b (manual, documented in the README) | QGC virtual joystick on, `COM_RCL_EXCEPT=0`. Disconnect the joystick mid-landing → Return. Move the sticks mid-landing → Position mode takes over. Switch modes and re-engage → lands. |
+
+**S3 limits** (changed 2026-12-22 on `sima`; **pending team sign-off**, because this loosens a pass criterion):
+
+| Check | Limit |
+|---|---|
+| Reaction: `descent_stop_s` | ≤ 0.10 s for DROPOUT, ≤ 0.25 s for DEGRADE |
+| No new descent: `descent_resumed` | false |
+| Every fault happened | a run that lands has one `faults` entry per scheduled fault; otherwise the run is invalid, not passed |
+| Altitude lost: `descent_m` | ≤ 0.30 m for a fault at 3.0 m, ≤ 0.15 m at 1.0 m, ≤ 0.05 m at 0.4 m |
+
+- **Why not the old `max_descent_while_fault_m < 0.10`:** PX4 needs ~0.10 m just to brake from the 0.8 m/s TRACK descent, so a perfect controller fails it at 3.0 m. Measured in SITL: 0.15–0.19 m lost there, with the descent command gone after 64–104 ms. The reaction check now tests what process.md §10 asks for ("never descends on bad data"); the altitude limits are strict where the ground is near.
+- **Why `track_descent_max_m_s` stays 0.8:** 0.5 m/s only just met 0.10 m (0.097 m), and a slow DEGRADE would exceed it. Meeting it reliably needs ~0.3 m/s, about 8 s more per landing.
+- **Scenario settings:** `sensor_overrides: {degrade_rate_per_s: 0.0}`, so that only injected faults occur, and these two schedules in turn: `3.0 1 0  1.0 2 0.5  0.4 1 0` and `3.0 2 0.5  1.0 1 0  0.4 2 0.5`.
+- The limits rest on one or two faults per case plus an estimate of the slowest DEGRADE. Check them against the full 20 runs. Data: [worklog, "S3 pass rule"](../../sim/sima-approach-a-worklog.md#s3-pass-rule-from-three-fault-flights-2026-12-22).
 
 - [ ] **Step 1: Write the monitor first.** Run it manually alongside Task 11's flow; `result.json` shows `landed_on_pad` with an error < 0.10.
 - [ ] **Step 2: Write `test_pilot.py` and `run_scenario.py`.** Run `run_scenario.py config/scenarios/s1_nominal.yaml --runs 1` → one `result.json`.

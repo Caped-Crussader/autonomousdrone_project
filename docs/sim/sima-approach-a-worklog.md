@@ -1,4 +1,4 @@
-# `sima` branch worklog — simulation pipeline, approach A, Tasks 1–10
+# `sima` branch worklog — simulation pipeline, approach A, Tasks 1–11
 
 This is a running record of what Claude did on the `sima` branch, so you can compare
 it against your own parallel work. It is updated in the same commit as each task.
@@ -10,8 +10,10 @@ it against your own parallel work. It is updated in the same commit as each task
 > controller. Its results, and every claim below that turned out wrong (marked ✎), are in
 > [Final review of Tasks 9–10](#final-review-of-tasks-910-and-the-fixes-2026-12-22). The new pass
 > rule for S3 (Task 12) and its flights are in [S3 pass rule](#s3-pass-rule-from-three-fault-flights-2026-12-22).
+> **Session 4 (2026-12-22) added Task 11**, the one-command launch: see
+> [Task 11](#task-11--landing_bringup-one-command-sim-launch-2026-12-22).
 
-- **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8 (session 1) and 9–10 (session 2).
+- **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8 (session 1), 9–10 (session 2) and 11 (session 4).
 - **Spec (binding when the plan is ambiguous):** [`process.md`](../../process.md) §2, §5–§8, §10.
 - **Evidence for sensor numbers:** [`docs/reviews/2026-12-03-fact-check-process-and-review.md`](../reviews/2026-12-03-fact-check-process-and-review.md).
 - **Branch:** `sima`, cut from `sim` at `7942835`.
@@ -1203,3 +1205,91 @@ switch spontaneous faults off.
 
 *Cost if I'm wrong:* the limits rest on one or two faults per case and an estimate. If the 20
 runs come close to a limit, look at the bags before changing the number.
+
+---
+
+## Task 11 — `landing_bringup`: one-command sim launch (2026-12-22)
+
+Your request: "start task 11, complete it". Base commit `59f1d98` (your `.gitignore` commit).
+
+**Result:** three commands start the whole sim, and the drone lands on the pad. How to use it is in
+[`ros2_ws/README.md`, "Run the landing sim"](../../ros2_ws/README.md#run-the-landing-sim).
+
+### 1. What was built
+
+| File | What it does |
+|---|---|
+| `landing_bringup/launch/sim.launch.py` | Starts the bridge and `fake_kipa_node` (by including `fake_kipa.launch.py`), `landing_offboard_node` and `MicroXRCEAgent udp4 -p 8888`, all on sim time. Arguments: the plan's four, plus `seed` and `params_file`. |
+| `landing_bringup/config/landing.yaml` | New `fake_kipa_node` section: field of view, ranges, noise table, failures, geometry. |
+| `landing_bringup/scripts/start_px4.sh` | PX4 attached to `x500_0`, with the sim params set **and checked**. Ctrl-C stops it cleanly. |
+| `landing_bringup/{package.xml,CMakeLists.txt}`, `test/` | The package and its two tests. |
+| `kipa_sim/launch/fake_kipa.launch.py` | Two fixes, see section 2. |
+| `tools/sitl_headless/check_ekf_gaps.py` | Tells from a flight log whether the computer kept up, see section 5. |
+
+### 2. Bugs found on the way
+
+1. **Typed launch arguments would have been ignored silently.** `fake_kipa.launch.py` promises that an argument you type beats the `params_file`. That was only true while `landing.yaml` had no `fake_kipa_node` section. ROS keeps one entry per node *key* (`/**`, `fake_kipa_node`, …) in order of first appearance, and applies them in that order. `launch_ros` files both our defaults and the typed values under `/**`, which comes first, so the YAML's `fake_kipa_node` entry won. `pad_pose:="2 1 …"` would have left the simulated pad at (0, 0).
+   - Measured with the real node, in nine orders. The old test assumed "later wins", so it could not see this.
+   - Fix: typed values go into a params file of their own, under `/fake_kipa_node`.
+   - `test_fake_kipa_launch.py` now models the real rule: 5 checks failed, then passed.
+2. **A typo in `params_file:=` was only a warning.** ROS then runs both nodes on their built-in defaults. It is now an error (RED → GREEN).
+3. **My own launch file left an agent behind when it refused an argument.** The agent was started first, and an aborted launch does not stop it, so port 8888 stayed taken. It now starts last (RED → GREEN).
+
+### 3. Tests
+
+| Test | What it checks |
+|---|---|
+| `test_sim_launch.py` (4 parts, 1.4 s) | Runs the real `ros2 launch` with the real nodes, and reads their parameters back over ROS. Every key of `landing.yaml` arrives. Typed arguments beat it. All nodes use sim time. The agent gets port 8888. Ctrl-C stops everything. A bad argument leaves nothing running. The YAML's sensor values equal the defaults that `FIDELITY.md` checked. |
+| `test_start_px4.sh` (8 cases, 2 s) | Runs the script against a stand-in PX4: params, `NAV_DLL_ACT`, private folder, Ctrl-C, SIGTERM, a param that does not take, PX4 dying at boot, no world, PX4 not built. |
+
+- Both use stand-ins for the agent, PX4 and `gz`, and a private ROS domain, so they do not disturb a running sim.
+- **Do they catch mistakes?** I broke copies of the package in 13 ways, and 12 were caught. The 13th (not passing `seed` on explicitly) changes nothing, because launch hands it to the included file anyway.
+- **All suites:** `landing_core` 77, `kipa_sim` 57, `landing_offboard` 37, `landing_bringup` 4: 175 tests, 0 failures, 0 build warnings. `test_env.sh` and `test_session.sh` OK. `landing_bringup`'s suite also passes in a shell that has not sourced our workspace.
+
+### 4. Flights (plan Step 2)
+
+All with the README's three commands. `pilot_offboard_landing.sh` stood in for the QGC clicks: take-off to 10 m, then Offboard.
+
+| Run | Setup | States after HOMING | Touchdown error | Estimator gaps |
+|---|---|---|---|---|
+| `t11_gui` | `--gui` | TRACK → RECOVER ⇄ HOMING (3×) → TRACK → COMMIT → TOUCHDOWN | 0.9 cm | **31, up to 0.2 s**, see section 5 |
+| `t11_moved_pad` | pad at (2, 1), yaw 0.5, `pad_pose:=` typed, seed 7 | TRACK → COMMIT → TOUCHDOWN | 2.2 cm from the **moved** pad | 2 |
+| `t11_gui2` | `--gui`, nothing else running | TRACK → COMMIT → TOUCHDOWN | 1.2 cm | 0 |
+| `t11_final` | the committed code, `--headless` | TRACK → COMMIT → TOUCHDOWN | 1.6 cm | 0 |
+
+- From Offboard to disarmed: 25–26 s in the three normal landings.
+- Every process stopped on Ctrl-C, and nothing was left running.
+- **The PX4 tree is untouched:** `parameters.bson` and `dataman` have the same checksums as before.
+- **Not tested: QGC itself.** The take-off and Offboard clicks were PX4's command-line client. Please do the first run with QGC yourself.
+
+### 5. Finding: an overloaded computer looks like a controller bug
+
+In `t11_gui` the drone sank at up to 1.25 m/s while PX4 believed 0.8 m/s, reached the pad without COMMIT, and bounced between RECOVER and HOMING before it landed.
+
+- **Not our node.** PX4's log shows its commanded speed, and PX4 believed it was following it (within 0.05 m/s). But PX4's own vertical velocity was wrong by up to 0.65 m/s, while its accelerometer, barometer and GPS were right.
+- **Cause.** PX4's estimator (EKF2) skipped IMU samples: 295 of about 350 cycles ran in the worst 3.5 s, with one hole of 0.18 s. The gaps started when I ran another container command next to the flight. For the 39 s before that, with the GUI open, there were none.
+- **Check.** I flew the same thing again with nothing else running (`t11_gui2`): no gaps, a normal landing. All 15 earlier flight logs have no gaps either.
+- **What to do:** do not build or run analysis while the sim flies. If a flight looks odd, run `check_ekf_gaps.py` on its log first.
+- **A side result:** the FSM handled it. It climbed, found the pad again and landed 0.9 cm from the centre.
+
+### 6. Rulings (Task 11)
+
+1. **`start_px4.sh` runs `px4 -d -w <private folder>`, not `sleep infinity | make …` with a param reset on exit.**
+   - PX4's `rcS` applies every `PX4_PARAM_*` with `param set`, which is saved (seen in the private `parameters.bson`). So with `make`, four more params would stay in your PX4 tree, not only `NAV_DLL_ACT`. One of them is `COM_RCL_EXCEPT=4`, which ignores RC loss in Offboard.
+   - Ctrl-C reaches PX4 at the same moment as the script, so a reset on exit would come too late.
+   - *Cost:* PX4 is not rebuilt automatically, and params changed in QGC last only until PX4 stops. Each start uses 15–20 MB in `sim_runs/px4/`.
+2. **Every `PX4_PARAM_*` is checked after boot**, and set again if it did not take. The plan asks for this only for `NAV_DLL_ACT`. *Cost:* none.
+3. **The script refuses to start without our Gazebo world** (it waits 30 s). PX4 would otherwise start a Gazebo of its own, without pad or drone. *Cost:* none.
+4. **`--headless` sets `HEADLESS=1` as the plan says, but it has no effect here.** PX4 reads it only when it starts Gazebo itself. *Cost:* none.
+5. **Two more launch arguments than the plan: `seed` and `params_file`.** Task 12 needs both. *Cost:* none.
+6. **The `fake_kipa_node` section repeats all sensor-model defaults, and a test compares them.** Otherwise, updating the C++ defaults after the outdoor tests (as the plan says) would do nothing in the sim. *Cost:* change both places, or the test fails.
+7. **`pad_pose`, `pad_moving`, `csv_dir`, `fault_schedule` and `seed` are not in the YAML.** They belong to a single run. *Cost:* none.
+8. **The plan text is unchanged.** Its Task 11 still describes the `make` variant.
+
+### 7. For Task 12
+
+- **`px4_params`:** pass them to `start_px4.sh` as `PX4_PARAM_*`. It already handles values equal to a firmware default, and stops if one does not take.
+- **`sensor_overrides`:** write a full copy of `landing.yaml` with the changes and pass `params_file:=`. A file with only the fake's section would leave the landing node on its built-in defaults.
+- **One PX4 folder per run:** set `PX4_RUN_DIR`.
+- **Stopping:** SIGINT or SIGTERM to `start_px4.sh` stops PX4. From a bash script use SIGTERM, because background jobs ignore SIGINT.
+- **Run `check_ekf_gaps.py` on every run's log**, and count a run with gaps as invalid, not as failed. Do not run scenarios in parallel.

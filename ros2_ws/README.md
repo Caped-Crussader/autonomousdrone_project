@@ -33,6 +33,76 @@ If you switch an existing build between `--symlink-install` and a plain `colcon 
 delete `build/` and `install/` first. Otherwise `falcon_interfaces` fails with
 "failed to create symbolic link … existing path cannot be removed: Is a directory".
 
+## Run the landing sim
+
+First build the workspace (above). Then open three terminals **in the `px4` distrobox** and one on
+the host. Start them in this order, from the repo root:
+
+```bash
+# Terminal 1: Gazebo, with our world (pad + x500). Leave out --gui to run without a window.
+distrobox enter px4
+ros2_ws/src/kipa_sim/scripts/start_world.sh --gui
+
+# Terminal 2: PX4, attached to that x500. Wait for "PX4 is ready".
+distrobox enter px4
+ros2_ws/src/landing_bringup/scripts/start_px4.sh
+
+# Terminal 3: everything ROS: bridge, simulated Kipa, landing node, and the XRCE agent (PX4 <-> ROS 2)
+distrobox enter px4
+source ros2_ws/env.sh
+ros2 launch landing_bringup sim.launch.py
+
+# On the host: QGroundControl. It finds PX4 by itself (UDP 14550).
+~/Downloads/QGroundControl-x86_64.AppImage
+```
+
+In QGC:
+
+1. **Take off to 10 m** and wait until the drone hovers.
+2. **Change the flight mode to Offboard.** The landing node now flies.
+
+Terminal 3 shows the progress as `state -> …`: SEARCH, HOMING, TRACK, COMMIT, TOUCHDOWN, then IDLE
+once PX4 has disarmed. From 10 m this takes about half a minute. To take back control, switch QGC to
+**Hold**. (PX4 refuses Position mode without RC or QGC's virtual joystick.)
+
+To stop, press Ctrl-C in terminal 3, then 2, then 1. Restart all three for a new run.
+
+Without QGC, a fourth distrobox terminal can fly it. PX4's default take-off height is 2.5 m, so start
+terminal 2 with `PX4_PARAM_MIS_TAKEOFF_ALT=10` in front of `start_px4.sh`, then:
+
+```bash
+B=~/Code/PX4-Autopilot/build/px4_sitl_default/bin
+$B/px4-commander takeoff          # wait until it hovers
+$B/px4-commander mode offboard
+```
+
+### Options
+
+| What | How |
+|---|---|
+| Move the pad or the drone | `start_world.sh "" "PAD_POSE" "DRONE_POSE"`, each `"x y z roll pitch yaw"`. **Give the launch the same pad:** `sim.launch.py pad_pose:="PAD_POSE"`. |
+| Inject sensor faults | `sim.launch.py fault_schedule:="3.0 1 0  1.0 2 0.5"`: a DEGRADE (1) at 3 m, then a 0.5 s DROPOUT (2) at 1 m |
+| Different sensor noise | `sim.launch.py seed:=7`. Without a seed, every run repeats the same noise. |
+| Save the sensor data as CSV | `sim.launch.py csv_dir:=/some/dir` |
+| Change a threshold or gain | Edit `ros2_ws/src/landing_bringup/config/landing.yaml` and restart terminal 3. For a single run, use `params_file:=` with a changed copy. |
+| Change a PX4 param | `PX4_PARAM_<NAME>=<value>` in front of `start_px4.sh`. It stops with an error if PX4 does not accept the value. |
+
+`start_px4.sh` runs PX4 in a new folder, `sim_runs/px4/<date>/`, which git ignores. Your PX4 tree and the
+params you use with a plain `make px4_sitl` stay as they are. A param you change in QGC therefore lasts
+only until you stop PX4. The folder also holds `px4.log` and the flight log (`log/*/*.ulg`); old ones can
+be deleted at any time.
+
+### If something is wrong
+
+| Symptom | Cause |
+|---|---|
+| Terminal 2: `no Gazebo world with x500_0 is running` | Start terminal 1 first. |
+| QGC refuses Offboard, or drops out of it at once | Terminal 3 is not running, or its landing node has stopped. Look there for `FATAL`, for example a misspelt key in `landing.yaml`. |
+| Terminal 3: the agent stops with `bind error … port: 8888` | Another `MicroXRCEAgent` is already running. PX4 uses that one, so you can carry on. |
+| Terminal 3, after Ctrl-C: `[ERROR] [MicroXRCEAgent-4]: process has died … exit code -2` | Normal: that is how the agent reacts to Ctrl-C. |
+| The drone sinks too fast, or bounces between RECOVER and HOMING just above the pad | Probably an overloaded computer: PX4 then misses sensor samples. In the distrobox, check the flight log with `python3 tools/sitl_headless/check_ekf_gaps.py sim_runs/px4/<date>/log/*/*.ulg`, and don't build or run other heavy jobs while the sim flies. |
+| The drone lands beside the pad | `pad_pose` differs between terminals 1 and 3. |
+
 ## Test
 
 ```bash

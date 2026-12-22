@@ -19,7 +19,9 @@ Arguments (one left empty is not passed on, so a params_file or the node's defau
   use_bridge      start ros_gz_bridge here (false if another launch file runs it).
 """
 import os
+import tempfile
 
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -35,13 +37,26 @@ def _floats(text, what):
         raise RuntimeError(f'fake_kipa.launch.py: {what} must be numbers, got {text!r}') from e
 
 
+def _typed_params_file(values):
+    """Write the typed arguments to a params file under the node's exact name.
+
+    Do not pass them as a dict: launch_ros files a dict under '/**', together with this file's
+    defaults, and ROS then lets a 'fake_kipa_node:' section (landing.yaml) win over all of it.
+    """
+    with tempfile.NamedTemporaryFile('w', prefix='launch_params_', suffix='.yaml', delete=False) as f:
+        yaml.safe_dump({'/fake_kipa_node': {'ros__parameters': values}}, f)
+    return f.name
+
+
 def _setup(context):
     share = get_package_share_directory('kipa_sim')
     arg = lambda name: LaunchConfiguration(name).perform(context)  # noqa: E731
 
-    # Later entries win: defaults of this file, then params_file, then what the user typed.
+    # Defaults of this file, then params_file, then what the user typed (see _typed_params_file).
     params = [{'use_sim_time': True, 'beacons_file': os.path.join(share, 'config', 'beacons.yaml')}]
     if arg('params_file'):
+        if not os.path.isfile(arg('params_file')):  # ROS would only warn, and use the built-in defaults
+            raise RuntimeError(f"fake_kipa.launch.py: params_file not found: {arg('params_file')!r}")
         params.append(arg('params_file'))
     typed = {}
     if arg('pad_pose'):
@@ -57,7 +72,7 @@ def _setup(context):
     if arg('fault_schedule'):
         typed['fault_schedule'] = _floats(arg('fault_schedule'), 'fault_schedule')
     if typed:
-        params.append(typed)
+        params.append(_typed_params_file(typed))
 
     actions = [Node(package='kipa_sim', executable='fake_kipa_node', name='fake_kipa_node', output='screen',
                     parameters=params)]

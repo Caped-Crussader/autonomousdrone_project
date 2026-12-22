@@ -1,14 +1,10 @@
 # landing.yaml — thresholds and gains for the landing sim (plan Global Constraints,
-# process.md §6–§8). Tuning goes here, never into the code.
+# process.md §2, §6–§8). Tuning goes here, never into the code.
 #
-# Created in plan Task 10 (sima), because landing_offboard_node's SITL check needs it.
-# Task 11 adds the landing_bringup package around this file, and the fake_kipa_node section.
+# `ros2 launch landing_bringup sim.launch.py` gives this file to both nodes below.
 #
-#   ros2 run landing_offboard landing_offboard_node --ros-args \
-#     --params-file ros2_ws/src/landing_bringup/config/landing.yaml -p use_sim_time:=true
-#
-# The node refuses to start if a key here is misspelt. It reads the values once, at start-up:
-# to change one, edit this file and restart the node.
+# A node refuses to start if a key here is misspelt. It reads the values once, at start-up:
+# to change one, edit this file and restart the launch.
 landing_offboard_node:
   ros__parameters:
     # ---- measurement gate (process.md §6) --------------------------------------------------
@@ -81,3 +77,42 @@ landing_offboard_node:
     pad_below_home_m: 0.187
     command_repeat_s: 0.5            # PX4 Hold / DISARM requests are repeated this often
     clock_back_tolerance_s: 0.1      # a larger backwards jump of the clock starts over
+
+# ---- the simulated sensor (sim only; the real one is falcon_driver) -------------------------
+# These repeat the defaults in kipa_sim/sensor_model.hpp, which FIDELITY.md checked against the
+# real log. Change both together (test_sim_launch.py compares them), then redo that check.
+# To make the sensor worse for one run, copy this file and use params_file:=<copy> instead.
+# Not here, because they belong to a single run: pad_pose, pad_moving, csv_dir, fault_schedule
+# and seed are arguments of sim.launch.py.
+fake_kipa_node:
+  ros__parameters:
+    # Field of view: radial cone, detection fades to 0 between the two angles.
+    fov_nominal_deg: 60.0
+    fov_max_deg: 65.0
+    # Ranges and emission cones. Replace with the outdoor measurements (process.md §9).
+    small_min_m: 0.15
+    small_max_m: 8.0
+    outdoor_scale: 0.72              # 8.0 m -> 5.8 m
+    small_emit_deg: 80.0
+    hp_min_m: 0.40                   # hp = the high-power homing beacon 1668
+    hp_max_m: 21.1
+    outdoor_scale_1668: 0.80         # 21.1 m -> 16.9 m
+    hp_emit_deg: 65.0
+    # Timing
+    frame_rate_hz: 380.0
+    latency_s: 0.00263157895         # one frame, 1/380 s
+    # Noise: a slow bias of size sigma(distance) plus small white jitter.
+    sigma_table_d_m: [0.920, 1.076, 1.497, 2.028, 2.281]
+    sigma_table_m: [0.0082864, 0.0106977, 0.0172495, 0.0293619, 0.0334891]
+    pos_bias_scale: 1.0
+    bias_tau_s: 0.5
+    jitter_pos_m: 0.0005
+    att_bias_deg: 0.4
+    att_jitter_deg: 0.01
+    angle_noise_rad: 0.0007
+    # Failures
+    relocalize_s: 3.0
+    degrade_rate_per_s: 0.0166666667 # spontaneous failures, one per 60 s of lock on average
+    # Geometry
+    mount_t_BS: [0.0, 0.0, 0.127]    # must equal landing_offboard_node's
+    base_link_in_model: [0.0, 0.0, 0.24]  # x500: base_link above the model frame that odometry reports

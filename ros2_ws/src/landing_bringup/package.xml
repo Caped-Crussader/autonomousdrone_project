@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>landing_bringup</name>
+  <version>0.1.0</version>
+  <description>
+    Starts the landing simulation (plan Task 11): sim.launch.py (bridge, simulated Kipa,
+    landing_offboard_node, XRCE agent), landing.yaml with every threshold and gain, and
+    start_px4.sh, which runs PX4 SITL attached to the drone in our Gazebo world.
+  </description>
+  <maintainer email="noreply@example.com">autonomousdrone team</maintainer>
+  <license>Proprietary</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>kipa_sim</exec_depend>
+  <exec_depend>landing_offboard</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ros2launch</exec_depend>
+
+  <test_depend>ament_cmake_test</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>rcl_interfaces</test_depend>
+  <test_depend>python3-yaml</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

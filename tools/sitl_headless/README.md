@@ -1,9 +1,9 @@
 # sitl_headless — scripted SITL sessions without QGC
 
-These are the reference tools Claude used on branch `sima` (plan Tasks 9–10). They exist
+These are the reference tools Claude used on branch `sima` (plan Tasks 9–11). They exist
 because a headless session cannot click in QGC or type at `pxh>`. They are **not** the
-pipeline: plan Task 11 (`start_px4.sh`, `sim.launch.py`) and Task 12 (`run_scenario.py`)
-build the real one-command launch and scenario runner.
+pipeline: to run the sim, use `start_px4.sh` and `sim.launch.py` (plan Task 11, see
+[`ros2_ws/README.md`](../../ros2_ws/README.md#run-the-landing-sim)). The scenario runner is Task 12.
 
 | File | What it does |
 |---|---|
@@ -11,6 +11,7 @@ build the real one-command launch and scenario runner.
 | `check_step2.py` | Runs the plan Task 9 Step 2 checks (rate, height, signs, altitude sweep) on a `session.sh` run of `fly_pattern.py --pattern step2`. |
 | `pilot_offboard_landing.sh` | The QGC stand-in for plan Task 10 Step 3. It runs `commander takeoff`, then `commander mode offboard`, then waits for the disarm. With `--leave-offboard-at STATE` it instead switches PX4 out of Offboard (Position mode first, then Hold). With `--carry-and-rearm` it moves the landed drone elsewhere and arms it again while still in Offboard: it must stay within 0.15 m (`REARM_MAX_M`). |
 | `check_landing.py` | Reads the bag of a landing run: the `/landing/state` timeline, the touchdown error against ground truth, how far the drone moves if it is armed again, and the estimate's error by height. |
+| `check_ekf_gaps.py` | Tells from a PX4 flight log whether the computer kept up. If not, PX4 missed sensor samples, and the flight says nothing about the controller. |
 | `test_session.sh` | Checks that `session.sh` refuses run names that could make it delete anything but its own run folder. Takes a second and starts nothing. |
 
 Run them inside the `px4` distrobox, after building `ros2_ws`:
@@ -29,6 +30,7 @@ CSV_ONLY=1 OUT=sim_runs/headless/fidelity/an tools/falcon_log_analysis/run_all.s
 
 ```bash
 # Task 10 Step 3: closed-loop landing from 10 m, then the "leave Offboard mid-descent" check
+# session.sh starts the simulated sensor itself, so only the landing node is added here
 L="ros2 run landing_offboard landing_offboard_node --ros-args --params-file $PWD/ros2_ws/src/landing_bringup/config/landing.yaml -p use_sim_time:=true"
 distrobox enter px4 -- env PX4_EXTRA_ENV=PX4_PARAM_MIS_TAKEOFF_ALT=10 "EXTRA_CMD=$L" \
     PILOT_CMD=$PWD/tools/sitl_headless/pilot_offboard_landing.sh \

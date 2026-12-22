@@ -27,10 +27,13 @@ REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
 PX4_DIR="${PX4_DIR:-$HOME/Code/PX4-Autopilot}"
 [ $# -ge 3 ] || { echo "usage: $0 NAME DRONE_POSE PAD_POSE [launch args] [-- fly args]" >&2; exit 2; }
 NAME=$1; DRONE=$2; PAD=$3; shift 3
+# NAME becomes a directory that is deleted and recreated below, so it must be a plain name.
+[[ "$NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || {
+  echo "session.sh: run name must be letters, digits, . _ - (got '$NAME')" >&2; exit 2; }
 LAUNCH_ARGS=(); while [ $# -gt 0 ] && [ "$1" != "--" ]; do LAUNCH_ARGS+=("$1"); shift; done; [ $# -gt 0 ] && shift
 FLY_ARGS=("$@")
 RUN="$REPO/sim_runs/headless/$NAME"; rm -rf "$RUN"; mkdir -p "$RUN/px4"
-cd "$REPO" && set +u && source ros2_ws/env.sh >/dev/null && set -u
+set +u; cd "$REPO" && source ros2_ws/env.sh >/dev/null || { echo "session.sh: cannot load ros2_ws/env.sh" >&2; exit 1; }; set -u
 export ROS_LOG_DIR="$RUN/roslog" RUN
 
 PGIDS=(); NAMES=()

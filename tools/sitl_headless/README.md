@@ -9,8 +9,9 @@ build the real one-command launch and scenario runner.
 |---|---|
 | `session.sh` | Starts the world, PX4, the XRCE agent, `fake_kipa.launch.py` and a bag recording, then runs a pilot. On exit it stops everything, by process group. |
 | `check_step2.py` | Runs the plan Task 9 Step 2 checks (rate, height, signs, altitude sweep) on a `session.sh` run of `fly_pattern.py --pattern step2`. |
-| `pilot_offboard_landing.sh` | The QGC stand-in for plan Task 10 Step 3. It runs `commander takeoff`, then `commander mode offboard`, then waits for the disarm. With `--leave-offboard-at STATE` it instead switches PX4 out of Offboard (Position mode first, then Hold). |
-| `check_landing.py` | Reads the bag of a landing run: the `/landing/state` timeline, the touchdown error against ground truth, and the estimate's error by height. |
+| `pilot_offboard_landing.sh` | The QGC stand-in for plan Task 10 Step 3. It runs `commander takeoff`, then `commander mode offboard`, then waits for the disarm. With `--leave-offboard-at STATE` it instead switches PX4 out of Offboard (Position mode first, then Hold). With `--carry-and-rearm` it moves the landed drone elsewhere and arms it again while still in Offboard: it must stay put. |
+| `check_landing.py` | Reads the bag of a landing run: the `/landing/state` timeline, the touchdown error against ground truth, how far the drone moves if it is armed again, and the estimate's error by height. |
+| `test_session.sh` | Checks that `session.sh` refuses run names that could make it delete anything but its own run folder. Takes a second and starts nothing. |
 
 Run them inside the `px4` distrobox, after building `ros2_ws`:
 

@@ -726,10 +726,10 @@ px4_msgs::msg::VehicleCommand      makeDisarm();          // cmd 400, param1=0
 - On each pose: interpolate `q_NB` at the stamp; run `MeasurementGate` with `maha²` from the estimator; `predict` to the stamp; then `update` / `initialize` / re-init according to the verdict. `reinit_allowed = h_sensor > commit_height_m`.
 - On each 1668 bearing: use it only if 6DOF is not trusted.
 - A 50 Hz timer:
-  1. Build `FsmInputs` (`bearing_fresh` = a 1668 bearing accepted within `bearing_lost_s`).
+  1. Build `FsmInputs` (`bearing_fresh` = a 1668 bearing accepted within `bearing_fresh_s`, 0.1 s; the FSM itself waits `bearing_lost_s`, so using that here as well would double the spec's 0.5 s).
   2. Call `step`.
-  3. Publish `OffboardControlMode` + `TrajectorySetpoint` **every tick, in every state**. `HoldPosition` latches the position and yaw on entry; the yaw is held in all states.
-  4. Publish a `VehicleCommand` for SetModeHold or Disarm.
+  3. Publish `OffboardControlMode` + `TrajectorySetpoint` **every tick, in every state**. `HoldPosition` latches the position and yaw on entry; the yaw is held in all states. Both follow the drone unless PX4 is armed **and** in Offboard: PX4 stays in Offboard after a landing disarms it, and arming with an old hold still latched would fly the drone back to it. In TOUCHDOWN keep commanding the commit descent, because PX4 reads a hold above the drone as a take-off request.
+  4. Publish a `VehicleCommand` for SetModeHold or Disarm, and repeat it (0.5 s) until it has taken effect: `/fmu/in` is best effort.
   5. Publish `/landing/state` (`std_msgs/String`) on change.
   6. Publish `/landing/pad_rel` (`geometry_msgs/Vector3Stamped`) at 50 Hz.
 - `offboard_active` = `nav_state == 14`; `armed` = `arming_state == 2`; `landed` from `vehicle_land_detected.landed`.

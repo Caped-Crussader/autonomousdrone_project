@@ -1,6 +1,7 @@
 // kipa_sim fake_kipa_core — see fake_kipa_core.hpp (plan Task 9).
 #include "kipa_sim/fake_kipa_core.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -121,18 +122,30 @@ std::vector<ScheduledFault> FaultSchedule::update(double h) {
 
 // ---------------------------------------------------------------- FakeKipa
 
+namespace {
+// Pose samples to keep so that t_f - latency_s stays inside the history: the latency at up to
+// 1 kHz odometry, plus a few around it.
+std::size_t historyCapacity(double latency_s) {
+  return 8 + static_cast<std::size_t>(std::ceil(1000.0 * std::max(0.0, latency_s)));
+}
+}  // namespace
+
 FakeKipa::FakeKipa(FakeKipaConfig c)
     : c_(std::move(c)),
       model_(c_.sensor),
       schedule_(c_.fault_schedule),
-      clock_(c_.sensor.frame_rate_hz, c_.max_frames_per_odom) {}
+      clock_(c_.sensor.frame_rate_hz, c_.max_frames_per_odom),
+      drone_(historyCapacity(c_.sensor.latency_s)),
+      pad_(historyCapacity(c_.sensor.latency_s)) {}
 
 FakeKipa::Output FakeKipa::onDroneOdom(double t, const Eigen::Isometry3d& T_W_model) {
   Output out;
   const auto newest = drone_.newestTime();
-  if (newest && t < *newest) {  // world reset: old truth is meaningless
+  if (newest && t < *newest) {  // world reset: old truth, episodes and fired faults are meaningless
     drone_.clear();
     pad_.clear();
+    model_ = SensorModel(c_.sensor);
+    schedule_ = FaultSchedule(c_.fault_schedule);
   }
   drone_.push(t, bodyFromModelOdom(T_W_model, c_.base_link_in_model));
   const std::vector<double> stamps = clock_.advance(t);

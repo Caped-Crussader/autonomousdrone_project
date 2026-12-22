@@ -6,6 +6,9 @@ it against your own parallel work. It is updated in the same commit as each task
 > **Session 2 (2026-12-21) added Tasks 9 and 10.** Jump to
 > [Session 2](#session-2-2026-12-21--tasks-9-and-10). It also corrects two things in
 > Task 7's sensor model (jitter units, σ vs distance); see Task 9.
+> **2026-12-22:** the final review of Tasks 9–10 found a critical bug and changed the landing
+> controller. Its results, and every claim below that turned out wrong (marked ✎), are in
+> [Final review of Tasks 9–10](#final-review-of-tasks-910-and-the-fixes-2026-12-22).
 
 - **Plan:** [`docs/superpowers/plans/2026-12-05-simulation-pipeline.md`](../superpowers/plans/2026-12-05-simulation-pipeline.md), Tasks 1–8 (session 1) and 9–10 (session 2).
 - **Spec (binding when the plan is ambiguous):** [`process.md`](../../process.md) §2, §5–§8, §10.
@@ -794,7 +797,7 @@ showed two problems, which the fidelity gate would have caught after a wasted fl
   | real σ, worst axis | 0.78 cm | 1.03 cm | 1.70 cm | 2.92 cm | 3.34 cm |
   | (2⁻¹⁶ variance steps) | 4 | 7 | 19 | 56 | 73 |
 
-  - **Healthy** means more than ~1 s from any σ > 10 cm episode. This reproduces session 1's σ-gate table exactly.
+  - **Healthy** means more than ~1 s from any σ > 10 cm episode. ✎ This reproduces session 1's σ-gate table except at 1.8–2.2 m (2.92 cm here, 3.00 cm there): my filter also drops the second around a fourth, 14.6 cm blip.
   - **Quantization trap.** Those medians are exact 2⁻¹⁶ variance levels, and the model floors σ². A table value of exactly 0.78 cm would report 3 steps, i.e. 0.68 cm, 13 % low. So each table value sits in the middle of its step, `sqrt((k + 0.5)·2⁻¹⁶)`, and the floored report equals the real median.
   - **Worst axis, isotropic.** The gate tests the worst axis, so the fake uses that value on all three axes. On the log's smaller axes it is noisier than reality, which is the conservative direction (Review Focus #1).
   - **Beyond 2.3 m there is no healthy real data.** The extrapolation, 1.63 cm/m and 7.8 cm at 5 m, is an assumption until the §9 outdoor sweep. A fixed 5 cm gate now rejects the fake above ~3.3 m (it was ~4 m), close to the real worst-axis estimate of ~3.4 m. With the sim's `sigma_pos_rel_per_m` = 0.03 the 5 m limit is 15 cm, so the fake's poses still pass there. `FakeThroughGate.HomingFloorNeedsScaledGate` still passes.
@@ -887,14 +890,15 @@ The failure signature also looks like the real one:
 | | Peak σ | Frozen samples | Silence | Fault rate |
 |---|---|---|---|---|
 | Fake | 61 cm | 95 | 3.003 s | 1 episode per ~90 s |
-| Real log | 66–89 cm | 97 | 3.03 s | 3–4 episodes per ~94 s |
+| Real log | ✎ 15–89 cm | 97 | 3.03 s | 3–4 episodes per ~94 s |
 
 ### 6. Findings (things that surprised me)
 
-1. **PX4 SITL's height estimate starts ~1.8 m off and converges during the first ~20 s of flight.**
-   - With the drone standing on the pad, `vehicle_local_position.z` read −1.58 → −1.85 m. Truth: 0.
-   - It converged to within ~2 cm during the climb, with no change in `z_reset_counter`. After landing it read −0.01.
-   - **Consequence for Task 10:** a "pad altitude = home altitude" latched on the ground can be 1.8 m wrong. The bearing height must prefer the 6DOF-derived pad altitude (see Task 10).
+1. ✎ **PX4 SITL's height estimate is wrong on the ground, by a different amount every run, and right in the air.**
+   - Measured against truth in five runs, at arming: −0.20, −0.31, −0.49, −1.79 and −1.85 m (z too negative). I first wrote "~1.8 m", from one run.
+   - It is right to a few cm by the top of a 10 m climb, with no change in `z_reset_counter`. After landing it read −0.01.
+   - PX4 latches **home** with that error, so `MIS_TAKEOFF_ALT=10` really climbed 9.9 to 11.4 m.
+   - **Consequence for Task 10:** in the sim, a "pad altitude = home altitude" latched at arming can be 1.8 m wrong.
 2. **Background jobs of a non-interactive bash ignore SIGINT.** My first session's SIGINT cleanup was a no-op, every process got SIGKILL, and `ros2 bag` left an mcap without `metadata.yaml`. `ros2 bag reindex` repaired it.
    - **Fix:** `setsid env --default-signal=INT …`.
    - Task 11 and 12 scripts need the same.
@@ -910,7 +914,7 @@ Each one is: what I decided, why, and what it costs if I'm wrong.
 1. **Jitter units corrected (reverses half of Task 7 Ruling 1).** `jitter_*` are white σ. *Cost:* the HF noise is 2.45× the previous fake, which equals the real log.
 2. **σ(d) is a table of real healthy worst-axis medians, isotropic, with mid-step values.** The comparison statistic was fixed before flying. *Cost:* the noise beyond 2.3 m is an assumption (7.8 cm at 5 m), and the fake is conservative on the smaller axes.
 3. **The node's logic sits in the ROS-free `fake_kipa_core`, with unit tests.** The plan lists only `fake_kipa_node.cpp`. *Cost:* none; more files.
-4. **Truth is interpolated over a short history, clamped at the ends.** At most 38 frames per odometry sample; a backwards time step restarts the grid. *Cost:* none.
+4. **Truth is interpolated over a short history, clamped at the ends.** At most 38 frames per odometry sample; a backwards time step restarts the grid. ✎ *Cost:* I wrote "none"; the review showed two. A restart left the sensor model stuck in the old session's fault, and latencies above ~26 ms were silently clamped. Both fixed.
 5. **`fault_schedule` fires once, on the first downward crossing after being above.** A malformed list fails at startup. A refused injection is logged at WARN and not retried. *Cost:* a refused fault makes a scenario test less, silently, unless the log is read. Task 12 should check it.
 6. **Status, heartbeat and fault_active as described in section 3.** The real sensor's codes; "Locked" on the first lock too; the heartbeat on a 1 Hz wall timer. *Cost:* none.
 7. **The pad-odometry bridge entry is added now**, rather than in Task 13. *Cost:* none.
@@ -954,14 +958,14 @@ All of that went untested in the plan's layout. So it lives in `LandingControlle
 unit tests. The node only converts messages and publishes; `px4_io` builds the PX4 messages,
 as the plan says.
 
-### 2. What the controller does (as tested)
+### 2. What the controller does (as tested; includes the changes of the final review, ✎)
 
 | Input | Behaviour |
 |---|---|
-| `/fmu/out/vehicle_attitude`, `vehicle_local_position_v1` | Stamped on receipt (`now()`) into 2 s `TimeBuffer`s. A message with any non-finite field is **dropped whole**. A change in `vxy_reset_counter` or `vz_reset_counter` calls `inflateVelocity()`. |
-| `/falcon/pose6dof` | t = stamp − `sensor_latency_s` (3 ms, process.md §7). q_NB and v_drone are interpolated at t; without them the sample is skipped. Then:<br>1. `padRelNed` and `covPosNed`;<br>2. `predict(t)`, **before** the gate, so the Mahalanobis distance is computed at the sample's time;<br>3. the gate, with `reinit_allowed` = sensor height > `commit_height_m`;<br>4. Accept → initialize or update; Reinit → initialize. An accepted sample also latches the **pad altitude** (NED z of the pad top) and the **pad orientation R_NM**. |
-| `/falcon/relative_angles` (1668) | At most one per `bearing_min_interval_s` (0.04 s; see ruling 5).<br>1. The ray starts at the **sensor**, not the body.<br>2. It is cut at the beacon's depth: the height comes from the 6DOF pad altitude (else `pad_altitude_fallback_m`), and **1668's 0.29 m offset** is removed once R_NM is known (process.md §5).<br>3. Staleness and innovation gates (process.md §6).<br>4. An accepted bearing keeps `bearing_fresh` true. It is fused only while 6DOF is **not** trusted; while 6DOF is trusted it is a consistency check, run on a copy of the filter. That is what lets TRACK → HOMING work when 6DOF drops. |
-| 50 Hz tick | 1. Builds `FsmInputs`. `r_N` is extrapolated **read-only**, `r + (v_pad − v_drone)(now − t_filter)`: the filter is never advanced to "now", so a later sample with an earlier stamp still lands at its own time.<br>2. On IDLE → SEARCH, the estimate is discarded and the gate reset if the estimate is older than `estimate_fresh_s`.<br>3. Setpoint: a **Velocity** command becomes a velocity setpoint (a non-finite one falls back to a hold); anything else is a position hold.<br>4. The hold position and yaw **follow the drone while PX4 is not in Offboard**, so engaging never jumps to an old point. In Offboard they are latched, and the hold re-latches when velocity control ends.<br>5. `Disarm` is sent at most every 0.5 s; `SetModeHold` once. |
+| `/fmu/out/vehicle_attitude`, `vehicle_local_position_v1` | Stamped on receipt (`now()`) into 2 s `TimeBuffer`s. A message with any non-finite field is **dropped whole**. A change in `vxy_reset_counter` or `vz_reset_counter` calls `inflateVelocity()`. ✎ Every velocity is also integrated into a displacement. ✎ An EKF position, height or heading reset moves the latched hold, yaw and pad altitude by the same delta. |
+| `/falcon/pose6dof` | t = stamp − `sensor_latency_s` (3 ms, process.md §7). q_NB and v_drone are interpolated at t; without them the sample is skipped. Then:<br>1. `padRelNed` and `covPosNed`;<br>2. advance the filter to t, **before** the gate, so the Mahalanobis distance is computed at the sample's time (✎ over the integrated displacement, not one velocity × gap);<br>3. the gate, with `reinit_allowed` = sensor height > `commit_height_m`;<br>4. Accept → initialize or update; Reinit → initialize. An accepted sample also latches the **pad altitude** (NED z of the pad top) and the **pad orientation R_NM**; ✎ both are forgotten when PX4 arms. |
+| `/falcon/relative_angles` (1668) | At most one per `bearing_min_interval_s` (0.04 s; see ruling 5).<br>1. The ray starts at the **sensor**, not the body.<br>2. It is cut at the beacon's depth: the height comes from the 6DOF pad altitude, ✎ before that from the home altitude (spec) or the EKF origin (sim), see ruling 6; **1668's 0.29 m offset** is removed once R_NM is known (process.md §5).<br>3. Staleness and innovation gates (process.md §6).<br>4. An accepted bearing keeps `bearing_fresh` true ✎ for 0.1 s. It is fused only while 6DOF is **not** trusted; while 6DOF is trusted it is a consistency check, run on a copy of the filter. That is what lets TRACK → HOMING work when 6DOF drops. |
+| 50 Hz tick | 1. Builds `FsmInputs`. `r_N` is extrapolated **read-only**, ✎ `r + v_pad·Δt − ∫v_drone dt`: the filter is never advanced to "now", so a later sample with an earlier stamp still lands at its own time.<br>2. On IDLE → SEARCH, the estimate is discarded and the gate reset if the estimate is older than `estimate_fresh_s`.<br>3. Setpoint: a **Velocity** command becomes a velocity setpoint (a non-finite one falls back to a hold); ✎ TOUCHDOWN keeps descending at 0.35 m/s until disarmed; anything else is a position hold.<br>4. The hold position and yaw follow the drone ✎ **unless PX4 is armed and in Offboard**, so neither engaging nor arming jumps to an old point. Then they are latched, and the hold re-latches when velocity control ends.<br>5. ✎ `Disarm` and `SetModeHold` are repeated every 0.5 s until they have taken effect.<br>6. ✎ If the clock jumps back by more than 0.1 s, everything learned so far is discarded. |
 
 ### 3. Tests (TDD)
 
@@ -1019,7 +1023,7 @@ The runs used `tools/sitl_headless/session.sh` with `landing_offboard_node` and 
 | yaw 2.0 rad, seed 7 | same sequence: TRACK at 5.19 m, COMMIT at 0.38 m | **0.8 cm** ✅ | 25 s |
 
 - **Estimate error against truth** (yaw-0 run, horizontal median):
-  - HOMING above 5.5 m: 31.5 cm. That is 1668's 0.29 m offset, uncorrected until the pad heading is known, plus the height error.
+  - HOMING above 5.5 m: 31.5 cm. That is 1668's 0.29 m offset, uncorrected until the pad heading is known. ✎ The vertical error was −18 cm in both runs, and not PX4's: its z was within 2 cm of truth. PX4's local z = 0 is the body's height at rest, 0.187 m above the pad top, and I had used 0 for the pad.
   - TRACK at 1–5.5 m: 11 cm. That is the fake's 6DOF bias, ~8 cm per axis at 5 m.
   - Below 1 m: **1.3 cm**.
 - **The plan's Expected ("lands on the pad and disarms") holds.** One DISARM was enough; PX4 disarmed 20 ms later.
@@ -1032,22 +1036,22 @@ The runs used `tools/sitl_headless/session.sh` with `landing_offboard_node` and 
 
 ### 6. Findings
 
-1. **HOMING flies on a coarse estimate (~0.3 m), by design.** When 6DOF arrives at ~5.7 m, the gate's drift-reinit path, 20 innovation rejects and then a reinit, hands over cleanly. TRACK started about 0.3 m off and converged during the descent.
-2. **PX4 v1.17 also publishes `/fmu/out/home_position_v1`** (suffixed). Not used: see ruling 6 for why the pad-altitude fallback is the EKF origin, not home.
-3. **`Preflight Fail: height estimate not stable`** appears in PX4's log at boot. It is the same EKF height transient as Task 9 finding 1. The pilot waits for `xy_valid` and takes off ~20 s after boot, so it did not bite.
+1. **HOMING flies on a coarse estimate (~0.3 m), by design.** ✎ The first 6DOF sample is simply accepted: ~0.3 m off is inside the χ² gate at that range. Both landings logged 0 innovation rejects and 0 reinits, and TRACK followed the first sample by 12 ms. (I had written, without checking the counters, that the drift-reinit path did the handover.) 6DOF arrived at 5.19 m, not ~5.7 m, because the fake needs 3.0 s of continuous view to lock, as the real sensor does.
+2. **PX4 v1.17 also publishes `/fmu/out/home_position_v1`** (suffixed). Not used: ✎ the controller takes the same value, the local z when PX4 arms on the ground (ruling 6).
+3. **`Preflight Fail: height estimate not stable`** appears in PX4's log at boot. It is the same EKF height transient as Task 9 finding 1. ✎ I wrote that it "did not bite". It did: the first landing started 11.4 m up instead of 10 m, because PX4 set home with a −1.79 m error.
 
 ### 7. Rulings (Task 10)
 
-1. **The glue logic is a ROS-free `LandingController` in `landing_offboard`, with 15 tests.** I kept it out of `landing_core` so that library's reviewed API stays unchanged. *Cost:* approach B (`landing_mode`) must reuse it, so move it into `landing_core` then.
+1. **The glue logic is a ROS-free `LandingController` in `landing_offboard`, with 15 tests (✎ 29 after the review).** I kept it out of `landing_core` so that library's reviewed API stays unchanged. *Cost:* approach B (`landing_mode`) must reuse it, so move it into `landing_core` then.
 2. **`landing.yaml` is created in Task 10, at its Task 11 path.** It has only the `landing_offboard_node` section. *Cost:* none.
 3. **The filter is predicted before the gate**, so the Mahalanobis distance is evaluated at the sample's own time. The plan lists the gate first. *Cost:* none.
 4. **`sensor_latency_s` = 3 ms (process.md §7)** is subtracted from every sensor stamp. *Cost:* the staleness check includes those 3 ms.
-5. **Bearings are always gated, but fused only while 6DOF is not trusted** (the consistency check runs on a filter copy). They are decimated to 25 Hz, and `bearing_min_interval_s` must stay below `descent_fresh_s − latency`, or HOMING could never descend. The ray starts at the sensor and is cut at the beacon's depth, and 1668's offset is corrected once the heading is known. *Cost:* before 6DOF the estimate sits ~0.3 m off; the reinit at the handover fixes it.
-6. **`pad_altitude_fallback_m` = 0 means the EKF origin**, used until 6DOF is seen. That is not PX4's home position, which is latched at arming and inherits SITL's ~1.8 m boot-time height error (Task 9 finding 1). *Cost:* if the EKF origin is not at pad level, bearing heights are off until 6DOF.
-7. **`bearing_fresh` = a bearing accepted within `bearing_lost_s`, as the plan says.** The FSM's own HOMING timer adds another `bearing_lost_s`, so HOMING → RECOVER comes ~1.0 s after the last bearing, not 0.5 s. *Cost:* RECOVER 0.5 s later; descent already stops after `descent_fresh_s`.
-8. **Hold and yaw latching as in section 2.** *Cost:* none found.
-9. **On engagement a stale (or never-initialised) estimate is discarded and the gate reset.** The pad altitude and heading latches survive, because the pad is static. *Cost:* a static pad moved between engagements keeps its old altitude until 6DOF; the moving pad (Task 13) needs its own altitude source.
-10. **DISARM at most every 0.5 s.** *Cost:* none.
+5. **Bearings are always gated, but fused only while 6DOF is not trusted** (the consistency check runs on a filter copy). They are decimated to 25 Hz, and `bearing_min_interval_s` must stay below `descent_fresh_s − latency`, or HOMING could never descend. The ray starts at the sensor and is cut at the beacon's depth, and 1668's offset is corrected once the heading is known. *Cost:* before 6DOF the estimate sits ~0.3 m off; ✎ the first 6DOF samples pull it in.
+6. ~~**`pad_altitude_fallback_m` = 0 means the EKF origin**, used until 6DOF is seen, not PX4's home position.~~ ✎ **Reversed by the final review (#3):** the spec says home altitude. It is now the default (`pad_altitude_from_home`), and only the sim's `landing.yaml` uses the EKF origin, because SITL sets home with an error of up to 1.9 m.
+7. ~~**`bearing_fresh` = a bearing accepted within `bearing_lost_s`, as the plan says.**~~ ✎ **Reversed by the final review:** together with the FSM's own timer that doubled the spec's 0.5 s to ~1 s, and sent TRACK to HOMING instead of RECOVER when both signals were lost. It is now "accepted within `bearing_fresh_s`" (0.1 s).
+8. **Hold and yaw latching as in section 2.** ✎ *Cost:* I wrote "none found". It was the review's critical finding: the hold stayed latched while disarmed in Offboard.
+9. **On engagement a stale (or never-initialised) estimate is discarded and the gate reset.** The pad altitude and heading latches survive a re-engagement, ✎ but no longer a new flight: PX4's height datum can drift between flights. *Cost:* the moving pad (Task 13) needs its own altitude source.
+10. **DISARM at most every 0.5 s.** ✎ `SetModeHold` too, until PX4 has left Offboard. *Cost:* none.
 11. **No setpoints are streamed until a valid local position exists**, because there is nothing sensible to hold. The plan says "every tick, in every state". *Cost:* none; PX4 cannot be armed into Offboard without a local position anyway.
 12. **`/landing/state` is transient-local and published once at start-up; `/landing/pad_rel` is NaN while the estimate is invalid; stats are logged every 2 s.** *Cost:* none.
 13. **Headless Step 3:**

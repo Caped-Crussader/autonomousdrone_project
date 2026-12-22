@@ -80,6 +80,11 @@ if(BUILD_TESTING)
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/test_world_assets.py ${CMAKE_CURRENT_SOURCE_DIR}
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO)
 
+  # fake_kipa.launch.py: params_file beats the launch defaults, typed arguments beat both.
+  ament_add_test(test_fake_kipa_launch
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/test_fake_kipa_launch.py ${CMAKE_CURRENT_SOURCE_DIR}
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO)
+
   # start_world.sh renders into a private location (never a predictable /tmp path).
   ament_add_test(test_start_world
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test/test_start_world.sh ${CMAKE_CURRENT_SOURCE_DIR}

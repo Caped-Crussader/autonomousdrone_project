@@ -9,6 +9,7 @@
 //   /falcon/heartbeat 1 Hz, /falcon/status on lock/loss transitions  (reliable)
 //   /kipa_sim/fault_active (std_msgs/Bool, on change, transient local) — evaluator only
 //   service /kipa_sim/inject_fault (falcon_interfaces/srv/InjectFault)
+// Parameters are read once at start-up and are read-only; an unknown name is an error.
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -131,10 +132,26 @@ class FakeKipaNode : public rclcpp::Node {
   }
 
  private:
+  // Declare a read-only parameter whose default is `def`, and return its value.
+  template <class T>
+  T param(const std::string& name, const T& def) {
+    rcl_interfaces::msg::ParameterDescriptor d;
+    d.read_only = true;  // read once: a later `ros2 param set` must fail, not do nothing
+    return declare_parameter<T>(name, def, d);
+  }
+
+  void refuseUnknownParameters() {
+    std::string unknown;
+    for (const auto& [name, value] : get_node_parameters_interface()->get_parameter_overrides())
+      if (!has_parameter(name) && name.rfind("qos_overrides.", 0) != 0) unknown += " " + name;
+    if (!unknown.empty())
+      throw std::invalid_argument("fake_kipa_node: unknown parameter(s), check the spelling:" + unknown);
+  }
+
   kipa_sim::FakeKipaConfig loadConfig() {
     kipa_sim::FakeKipaConfig c;
     kipa_sim::SensorModelConfig& s = c.sensor;
-    auto num = [this](const std::string& name, double& v) { v = declare_parameter<double>(name, v); };
+    auto num = [this](const std::string& name, double& v) { v = param<double>(name, v); };
     num("fov_nominal_deg", s.fov_nominal_deg);
     num("fov_max_deg", s.fov_max_deg);
     num("small_min_m", s.small_min_m);
@@ -155,24 +172,25 @@ class FakeKipaNode : public rclcpp::Node {
     num("pos_bias_scale", s.pos_bias_scale);
     num("relocalize_s", s.relocalize_s);
     num("degrade_rate_per_s", s.degrade_rate_per_s);
-    s.seed = static_cast<uint32_t>(declare_parameter<int64_t>("seed", s.seed));
-    s.sigma_table_d_m = declare_parameter<std::vector<double>>("sigma_table_d_m", s.sigma_table_d_m);
-    s.sigma_table_m = declare_parameter<std::vector<double>>("sigma_table_m", s.sigma_table_m);
-    const std::string beacons_file = declare_parameter<std::string>("beacons_file", "");
+    s.seed = static_cast<uint32_t>(param<int64_t>("seed", s.seed));
+    s.sigma_table_d_m = param<std::vector<double>>("sigma_table_d_m", s.sigma_table_d_m);
+    s.sigma_table_m = param<std::vector<double>>("sigma_table_m", s.sigma_table_m);
+    const std::string beacons_file = param<std::string>("beacons_file", "");
     if (!beacons_file.empty()) s.beacons = kipa_sim::loadBeaconsYaml(beacons_file);
 
     auto arr = [this](const std::string& name, std::vector<double> def, std::size_t n) {
-      std::vector<double> v = declare_parameter<std::vector<double>>(name, def);
+      std::vector<double> v = param<std::vector<double>>(name, def);
       if (v.size() != n) throw std::invalid_argument(name + ": expected " + std::to_string(n) + " numbers");
       return v;
     };
     c.base_link_in_model = vec3(arr("base_link_in_model", {0.0, 0.0, 0.24}, 3));
     c.t_BS = vec3(arr("mount_t_BS", {0.0, 0.0, 0.127}, 3));
     c.T_W_pad = fromXyzRpy(arr("pad_pose", {0.0, 0.0, 0.04, 0.0, 0.0, 0.0}, 6));
-    c.pad_moving = declare_parameter<bool>("pad_moving", false);
-    c.fault_schedule = declare_parameter<std::vector<double>>("fault_schedule", std::vector<double>{});
-    c.max_frames_per_odom = static_cast<int>(declare_parameter<int64_t>("max_frames_per_odom", c.max_frames_per_odom));
-    declare_parameter<std::string>("csv_dir", "");
+    c.pad_moving = param<bool>("pad_moving", false);
+    c.fault_schedule = param<std::vector<double>>("fault_schedule", {});
+    c.max_frames_per_odom = static_cast<int>(param<int64_t>("max_frames_per_odom", c.max_frames_per_odom));
+    param<std::string>("csv_dir", "");
+    refuseUnknownParameters();
     return c;
   }
 
@@ -299,7 +317,13 @@ class FakeKipaNode : public rclcpp::Node {
 
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<FakeKipaNode>());
+  int rc = 0;
+  try {
+    rclcpp::spin(std::make_shared<FakeKipaNode>());
+  } catch (const std::exception& e) {  // e.g. a misspelt parameter: say so and stop, no core dump
+    RCLCPP_FATAL(rclcpp::get_logger("fake_kipa_node"), "%s", e.what());
+    rc = 1;
+  }
   rclcpp::shutdown();
-  return 0;
+  return rc;
 }

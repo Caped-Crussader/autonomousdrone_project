@@ -124,6 +124,8 @@ class FakeKipa {
   explicit FakeKipa(FakeKipaConfig c);
   // One drone odometry sample (sim time, model-frame world pose). Returns the frames whose
   // stamps fall in (previous sample, t]. With pad_moving and no pad pose yet: no frames.
+  // If t goes backwards (world reset) everything starts over: histories, sensor model
+  // (same seed, seq from 1) and fault schedule.
   Output onDroneOdom(double t, const Eigen::Isometry3d& T_W_model);
   // Moving pad: one pad odometry sample (world pose of the pad link frame).
   void onPadOdom(double t, const Eigen::Isometry3d& T_W_padlink);

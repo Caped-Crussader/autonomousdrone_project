@@ -281,3 +281,48 @@ TEST(FakeKipa, MovingPadUsesInterpolatedPadOdometry) {
   }
   EXPECT_GT(checked, 360);
 }
+
+TEST(FakeKipa, LatencyMayExceedAFewOdometrySamples) {
+  // 50 ms latency (a sweep value for the moving pad) at 250 Hz odometry is 12.5 samples back.
+  // Drone flying north at 1 m/s from y = -0.5: p_MS.z = -0.5 + (t_f - 0.05).
+  FakeKipaConfig c = quietFake();
+  c.sensor.latency_s = 0.05;
+  FakeKipa fk{c};
+  int checked = 0;
+  for (int k = 0; k <= 250; ++k) {
+    const double t = k / 250.0;
+    for (const auto& f : fk.onDroneOdom(t, odomForBaseLink(0.0, -0.5 + t, 1.2)).frames) {
+      if (f.t < 0.06) continue;  // truth before the first odometry sample is clamped
+      ASSERT_TRUE(f.pose.has_value());
+      EXPECT_NEAR(f.pose->p.z(), -0.5 + (f.t - 0.05), 1e-9) << "t_f = " << f.t;
+      ++checked;
+    }
+  }
+  EXPECT_GT(checked, 350);
+}
+
+TEST(FakeKipa, WorldResetRestartsTheSensorAndTheFaultSchedule) {
+  // Session 1 descends 2.0 -> 0.5 m (the scheduled dropout at 1.0 m fires) and is then in a
+  // 60 s dropout when the world restarts. Session 2 must start with a working sensor (pose on
+  // the first frame, seq from 1) and fire the scheduled fault again.
+  FakeKipaConfig c = quietFake();
+  c.fault_schedule = {1.0, 2.0, 0.1};
+  FakeKipa fk{c};
+  std::vector<kipa_sim::Frame> frames;
+  auto descend = [&](void) {
+    std::size_t fired = 0;
+    frames.clear();
+    for (int k = 0; k <= 250; ++k) {
+      auto out = fk.onDroneOdom(k / 250.0, odomForBaseLink(0, 0, 2.0 - 1.5 * k / 250.0 + 0.167));
+      fired += out.faults.size();
+      frames.insert(frames.end(), out.frames.begin(), out.frames.end());
+    }
+    return fired;
+  };
+  ASSERT_EQ(descend(), 1u);
+  ASSERT_TRUE(fk.injectFault(2, 60.0, 0.0));
+  ASSERT_FALSE(fk.onDroneOdom(1.02, odomForBaseLink(0, 0, 0.667)).frames.back().pose.has_value());
+  EXPECT_EQ(descend(), 1u) << "the schedule starts over";
+  EXPECT_EQ(frames.front().seq, 1u);
+  EXPECT_TRUE(frames.front().pose.has_value()) << "not stuck in the old session's dropout";
+}

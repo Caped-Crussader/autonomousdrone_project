@@ -11,6 +11,8 @@
 //        disarm; /landing/state (on change, transient local); /landing/pad_rel (50 Hz, NED).
 // Parameters: every GateConfig / EstimatorConfig / FsmConfig field under its own name, plus
 // the wrapper's (see ControllerConfig), normally from landing_bringup/config/landing.yaml.
+// They are read once at start-up and are read-only; an unknown name (a typo in the YAML) is
+// an error, not a silently ignored setting.
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -88,6 +90,12 @@ class LandingOffboardNode : public rclcpp::Node {
           lp.v_z_valid = m->v_z_valid;
           lp.vxy_reset_counter = m->vxy_reset_counter;
           lp.vz_reset_counter = m->vz_reset_counter;
+          lp.xy_reset_counter = m->xy_reset_counter;
+          lp.z_reset_counter = m->z_reset_counter;
+          lp.heading_reset_counter = m->heading_reset_counter;
+          lp.delta_xy = Eigen::Vector2d(m->delta_xy[0], m->delta_xy[1]);
+          lp.delta_z = m->delta_z;
+          lp.delta_heading = m->delta_heading;
           lp.heading = m->heading;
           ctrl_.onLocalPosition(nowS(), lp);
         });
@@ -106,7 +114,9 @@ class LandingOffboardNode : public rclcpp::Node {
     pub_rel_ = create_publisher<geometry_msgs::msg::Vector3Stamped>("/landing/pad_rel", 10);
     publishState(ctrl_.state());
 
-    const double hz = declare_parameter<double>("control_rate_hz", 50.0);
+    double hz = 50.0;
+    param("control_rate_hz", hz);
+    refuseUnknownParameters();
     timer_ = rclcpp::create_timer(this, get_clock(), std::chrono::duration<double>(1.0 / hz), [this] { onTick(); });
     stats_timer_ = rclcpp::create_timer(this, get_clock(), std::chrono::seconds(2), [this] { logStats(); });
 
@@ -114,24 +124,43 @@ class LandingOffboardNode : public rclcpp::Node {
     RCLCPP_INFO(get_logger(),
                 "landing_offboard: %.0f Hz; gate sigma_pos max(%.3f m, %.3f*d), stale %.3f s, lost %.2f s; "
                 "homing floor %.2f m, commit %.2f m; descent_fresh %.3f s; latency %.4f s; t_BS (%.3f %.3f %.3f); "
-                "bearing %u every %.3f s, pad altitude fallback %.2f",
+                "bearing %u every %.3f s; pad %.3f m below %s until 6DOF",
                 hz, c.gate.sigma_pos_max_m, c.gate.sigma_pos_rel_per_m, c.gate.stale_s, c.gate.lost_s,
                 c.fsm.homing_floor_m, c.fsm.commit_height_m, c.fsm.descent_fresh_s, c.sensor_latency_s,
                 c.mount.t_BS.x(), c.mount.t_BS.y(), c.mount.t_BS.z(), c.bearing_id, c.bearing_min_interval_s,
-                c.pad_altitude_fallback_m);
+                c.pad_below_home_m, c.pad_altitude_from_home ? "home" : "the EKF origin");
   }
 
  private:
   double nowS() { return now().seconds(); }
 
+  // Declare a read-only parameter whose default is the current value of v, and read it into v.
+  template <class T>
+  void param(const std::string& name, T& v) {
+    rcl_interfaces::msg::ParameterDescriptor d;
+    d.read_only = true;  // read once: a later `ros2 param set` must fail, not do nothing
+    v = declare_parameter<T>(name, v, d);
+  }
+
+  void refuseUnknownParameters() {
+    std::string unknown;
+    for (const auto& [name, value] : get_node_parameters_interface()->get_parameter_overrides())
+      if (!has_parameter(name) && name.rfind("qos_overrides.", 0) != 0) unknown += " " + name;
+    if (!unknown.empty())
+      throw std::invalid_argument("landing_offboard_node: unknown parameter(s), check the spelling:" + unknown);
+  }
+
   ControllerConfig loadConfig() {
     ControllerConfig c;
-    auto num = [this](const std::string& n, double& v) { v = declare_parameter<double>(n, v); };
+    auto num = [this](const std::string& n, double& v) { param(n, v); };
     auto integer = [this](const std::string& n, int& v) {
-      v = static_cast<int>(declare_parameter<int64_t>(n, static_cast<int64_t>(v)));
+      int64_t i = v;
+      param(n, i);
+      v = static_cast<int>(i);
     };
     auto vec3 = [this](const std::string& n, Eigen::Vector3d& v) {
-      const auto a = declare_parameter<std::vector<double>>(n, std::vector<double>{v.x(), v.y(), v.z()});
+      std::vector<double> a{v.x(), v.y(), v.z()};
+      param(n, a);
       if (a.size() != 3) throw std::invalid_argument(n + ": expected 3 numbers");
       v = Eigen::Vector3d(a[0], a[1], a[2]);
     };
@@ -147,7 +176,7 @@ class LandingOffboardNode : public rclcpp::Node {
     num("chi2_gate", c.gate.chi2_gate);
     integer("drift_reinit_count", c.gate.drift_reinit_count);
     // EstimatorConfig (process.md §7)
-    c.estimator.moving_pad = declare_parameter<bool>("moving_pad", c.estimator.moving_pad);
+    param("moving_pad", c.estimator.moving_pad);
     num("accel_noise", c.estimator.accel_noise);
     num("drone_vel_noise", c.estimator.drone_vel_noise);
     num("meas_floor_m", c.estimator.meas_floor_m);
@@ -181,11 +210,16 @@ class LandingOffboardNode : public rclcpp::Node {
     // Wrapper
     vec3("mount_t_BS", c.mount.t_BS);
     num("sensor_latency_s", c.sensor_latency_s);
-    c.bearing_id = static_cast<uint32_t>(declare_parameter<int64_t>("bearing_id", c.bearing_id));
+    int64_t bearing_id = c.bearing_id;
+    param("bearing_id", bearing_id);
+    c.bearing_id = static_cast<uint32_t>(bearing_id);
     vec3("beacon_1668_M", c.beacon_M);
     num("bearing_min_interval_s", c.bearing_min_interval_s);
-    num("pad_altitude_fallback_m", c.pad_altitude_fallback_m);
+    num("bearing_fresh_s", c.bearing_fresh_s);
+    param("pad_altitude_from_home", c.pad_altitude_from_home);
+    num("pad_below_home_m", c.pad_below_home_m);
     num("command_repeat_s", c.command_repeat_s);
+    num("clock_back_tolerance_s", c.clock_back_tolerance_s);
     return c;
   }
 
@@ -230,10 +264,10 @@ class LandingOffboardNode : public rclcpp::Node {
     const auto& s = ctrl_.stats();
     RCLCPP_INFO(get_logger(),
                 "%s | poses %d (no PX4 data %d) accept %d stale %d var %d frozen %d settle %d innov %d reinit %d | "
-                "bearings %d accepted %d fused %d rejected %d | resets %d",
+                "bearings %d accepted %d fused %d rejected %d | resets %d clock %d",
                 landing_core::toString(ctrl_.state()), s.poses, s.poses_no_pixhawk_data, s.verdicts[0], s.verdicts[1],
                 s.verdicts[2], s.verdicts[3], s.verdicts[4], s.verdicts[5], s.verdicts[6], s.bearings,
-                s.bearings_accepted, s.bearings_fused, s.bearings_rejected, s.estimator_resets);
+                s.bearings_accepted, s.bearings_fused, s.bearings_rejected, s.estimator_resets, s.clock_resets);
   }
 
   LandingController ctrl_;
@@ -256,7 +290,13 @@ class LandingOffboardNode : public rclcpp::Node {
 
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<LandingOffboardNode>());
+  int rc = 0;
+  try {
+    rclcpp::spin(std::make_shared<LandingOffboardNode>());
+  } catch (const std::exception& e) {  // e.g. a misspelt parameter: say so and stop, no core dump
+    RCLCPP_FATAL(rclcpp::get_logger("landing_offboard_node"), "%s", e.what());
+    rc = 1;
+  }
   rclcpp::shutdown();
-  return 0;
+  return rc;
 }

@@ -57,6 +57,12 @@ if t_land is not None:
     print(f'touchdown (first landed=True at {t_land:.2f}): base_link at ({p[0]:.3f}, {p[1]:.3f}), '
           f'horizontal error to pad centre {err * 100:.1f} cm -> {"ON PAD" if err < 0.40 else "OFF PAD"} (< 40 cm), '
           f'{"< 10 cm (S1 criterion)" if err < 0.10 else ">= 10 cm"}')
+for (_, _, a0), (rx, _, a1) in list(zip(nav, nav[1:]))[1:]:  # arming again after the first flight
+    if a0 != 2 and a1 == 2 and t_land is not None and sim(rx) > t_land:
+        t = sim(rx)
+        q = np.array([truth(x) for x in np.arange(t, t + 6.0, 0.1)]) - truth(t)
+        print(f'armed again at {t:.2f}, at ({truth(t)[0]:.2f}, {truth(t)[1]:.2f}): in the next 6 s it moved '
+              f'{np.hypot(q[:, 0], q[:, 1]).max():.2f} m horizontally and climbed {q[:, 2].max():.2f} m')
 p_end = odom[-1]
 print(f'end of run: base_link ({p_end[1]:.3f}, {p_end[2]:.3f}, {p_end[3] + 0.24:.3f}) m')
 # estimate error: /landing/pad_rel (NED) vs truth pad - body (NED: N = y, E = x, D = -z)

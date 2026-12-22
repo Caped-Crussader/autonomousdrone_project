@@ -61,7 +61,7 @@ TEST(Px4Io, VelocityModeFlags) {
 }
 
 TEST(Px4Io, HoldModeFlags) {
-  // Position control for a hold, and for the hold streamed while a command is sent.
+  // Position control for a hold, and for every kind that is not a velocity.
   expectOnlyFlag(makeOffboardMode(Command::Kind::HoldPosition), true, false);
   expectOnlyFlag(makeOffboardMode(Command::Kind::SetModeHold), true, false);
   expectOnlyFlag(makeOffboardMode(Command::Kind::Disarm), true, false);

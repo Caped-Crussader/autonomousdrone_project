@@ -1,8 +1,11 @@
 // Tests for landing_offboard's ROS-free core (plan Task 10): the glue between the PX4 data,
 // the Kipa samples and landing_core's gate, estimator and FSM. The landing_core pieces have
 // their own tests; these pin what the wrapper adds: latency, buffers, the reinit height,
-// the bearing path, read-only extrapolation, setpoint latching, engagement reset, and
-// command throttling. Geometry is derived by hand in the comments.
+// the bearing path, dead reckoning, setpoint latching, engagement and clock resets, and
+// command repetition. Geometry is derived by hand in the comments.
+//
+// Calls are made in time order, as in the node (each callback passes now()): a call more
+// than 0.1 s in the past means the clock was reset.
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -29,6 +32,7 @@ Eigen::Quaterniond yawQ(double yaw) { return Eigen::Quaterniond(Eigen::AngleAxis
 ControllerConfig cfg() {
   ControllerConfig c;
   c.gate.sigma_pos_rel_per_m = 0.03;  // the sim landing.yaml value
+  c.pad_altitude_from_home = false;   // pad top at local z = 0 unless a test says otherwise
   return c;
 }
 
@@ -41,14 +45,16 @@ LocalPosition lpAt(const Vector3d& p, const Vector3d& v = Vector3d::Zero(), doub
   return lp;
 }
 
-// PX4 attitude (level, yaw) and local position at 250 Hz over [t0, t1].
+// One PX4 attitude (level, yaw) and local position at time t.
+void px4At(LandingController& c, double t, const Vector3d& p, const Vector3d& v = Vector3d::Zero(), double yaw = 0.0) {
+  c.onAttitude(t, yawQ(yaw));
+  c.onLocalPosition(t, lpAt(p, v, yaw));
+}
+
+// The same at 250 Hz over [t0, t1].
 void feedPx4(LandingController& c, double t0, double t1, const Vector3d& p, const Vector3d& v = Vector3d::Zero(),
              double yaw = 0.0) {
-  for (int k = 0; t0 + 0.004 * k <= t1 + 1e-9; ++k) {
-    const double t = t0 + 0.004 * k;
-    c.onAttitude(t, yawQ(yaw));
-    c.onLocalPosition(t, lpAt(p, v, yaw));
-  }
+  for (int k = 0; t0 + 0.004 * k <= t1 + 1e-9; ++k) px4At(c, t0 + 0.004 * k, p, v, yaw);
 }
 
 // A 6DOF sample for which landing_core::padRelNed gives r_N (pad centre minus body, NED),
@@ -118,7 +124,7 @@ TEST(Controller, PoseInitialisesAtTheLatencyCorrectedStamp) {
   // Pad 0.5 m N, 0.2 m W of the body and 3.0 m below it. The sample is stamped 1.000 and
   // the sensor latency is 3 ms, so the filter starts at 0.997.
   LandingController c(cfg());
-  feedPx4(c, 0.0, 1.2, Vector3d(0, 0, -3));
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -3));
   const Vector3d r(0.5, -0.2, 3.0);
   c.onPose(1.001, sample6(1.0, r));
   ASSERT_TRUE(c.estimator().initialized());
@@ -136,7 +142,7 @@ TEST(Controller, PoseWithoutPixhawkDataIsSkipped) {
   EXPECT_EQ(none.stats().poses_no_pixhawk_data, 1);
 
   LandingController att_only(cfg());  // attitude but no velocity: cannot predict
-  for (int k = 0; k <= 300; ++k) att_only.onAttitude(k * 0.004, yawQ(0.0));
+  for (int k = 0; k <= 250; ++k) att_only.onAttitude(k * 0.004, yawQ(0.0));
   att_only.onPose(1.001, sample6(1.0, r));
   EXPECT_FALSE(att_only.estimator().initialized());
   EXPECT_EQ(att_only.stats().poses_no_pixhawk_data, 1);
@@ -145,7 +151,7 @@ TEST(Controller, PoseWithoutPixhawkDataIsSkipped) {
 TEST(Controller, HighVarianceSampleNeverInitialises) {
   // 15 cm sigma at d ~ 3 m: limit max(5 cm, 0.03 * 3.04 m) = 9.1 cm -> rejected.
   LandingController c(cfg());
-  feedPx4(c, 0.0, 1.2, Vector3d(0, 0, -3));
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -3));
   c.onPose(1.001, sample6(1.0, Vector3d(0.5, -0.2, 3.0), 0.15));
   EXPECT_FALSE(c.estimator().initialized());
   EXPECT_EQ(verdicts(c, Verdict::RejectVariance), 1);
@@ -156,21 +162,21 @@ TEST(Controller, DriftReinitOnlyAboveTheCommitHeight) {
   // the freeze check does not fire): 20 innovation rejects, then the 21st re-initialises -
   // but only when the sensor is above the commit height (0.35 m).
   auto jumped = [](LandingController& c, double depth) {
+    feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -depth));
     c.onPose(1.001, sample6(1.0, Vector3d(0, 0, depth)));
     for (int i = 1; i <= 25; ++i) {
       const double t = 1.0 + i / 380.0;
+      px4At(c, t, Vector3d(0, 0, -depth));
       c.onPose(t + 0.001, sample6(t, Vector3d(0.4 + 1e-4 * i, 0, depth)));
     }
   };
   LandingController hi(cfg());  // sensor 3.0 - 0.127 = 2.873 m above the pad
-  feedPx4(hi, 0.0, 1.5, Vector3d(0, 0, -3));
   jumped(hi, 3.0);
   EXPECT_EQ(verdicts(hi, Verdict::ReinitEstimator), 1);
   EXPECT_EQ(verdicts(hi, Verdict::RejectInnovation), 20);
   EXPECT_NEAR(hi.estimator().r().x(), 0.4025, 1e-3) << "follows the re-initialised track";
 
   LandingController lo(cfg());  // sensor 0.427 - 0.127 = 0.300 m above the pad
-  feedPx4(lo, 0.0, 1.5, Vector3d(0, 0, -0.5));
   jumped(lo, 0.427);
   EXPECT_EQ(verdicts(lo, Verdict::ReinitEstimator), 0);
   EXPECT_EQ(verdicts(lo, Verdict::RejectInnovation), 25);
@@ -179,15 +185,15 @@ TEST(Controller, DriftReinitOnlyAboveTheCommitHeight) {
 
 // ---------------------------------------------------------------- bearing path
 
-TEST(Controller, BearingBeforeAny6dofUsesTheFallbackHeight) {
-  // Drone 10 m above the local origin; pad centre 3 m N, 4 m E; pad top at the fallback
-  // altitude (local z 0), i.e. 10 m below the body. No 6DOF yet, so no pad heading: the
-  // 1668 offset is not corrected and the ray is cut at the pad-top plane.
+TEST(Controller, BearingBeforeAny6dofUsesTheConfiguredPadAltitude) {
+  // Drone 10 m above the local origin; pad centre 3 m N, 4 m E; pad top at local z 0
+  // (pad_altitude_from_home off), i.e. 10 m below the body. No 6DOF yet, so no pad heading:
+  // the 1668 offset is not corrected and the ray is cut at the pad-top plane.
   //   1668 - sensor = (3.29, 4, 9.985) - (0, 0, 0.127) = (3.29, 4, 9.858)
   //   plane 10 - 0.127 = 9.873 below the sensor:
   //   r = (0, 0, 0.127) + (3.29, 4, 9.858) * 9.873 / 9.858 = (3.29501, 4.00609, 10.0)
   LandingController c(cfg());
-  feedPx4(c, 0.0, 1.2, Vector3d(0, 0, -10));
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -10));
   c.onBearing(1.001, bearing1668(1.0, Vector3d(3, 4, 10)));
   ASSERT_TRUE(c.estimator().initialized());
   EXPECT_NEAR(c.estimator().r().x(), 3.29501, 1e-4);
@@ -199,15 +205,16 @@ TEST(Controller, BearingBeforeAny6dofUsesTheFallbackHeight) {
 
 TEST(Controller, BearingUsesThe6dofPadAltitudeAndHeadingOnceSeen) {
   // One 6DOF sample: pad centre (3, 4, 9.7) below a drone at local z -10, so the pad top
-  // is at local z -0.3, not at the fallback 0, and the pad heading is known. Three seconds
+  // is at local z -0.3, not at the configured 0, and the pad heading is known. Three seconds
   // later the pilot engages: the stale estimate is discarded on SEARCH entry. A bearing
   // then initialises the estimate at the exact pad centre: height from the 6DOF pad
   // altitude, ray cut at 1668's own depth, 1668's offset (0.29, 0, -0.015) removed.
   LandingController c(cfg());
-  feedPx4(c, 0.0, 1.2, Vector3d(0, 0, -10));
+  c.onVehicleStatus(true, false);  // armed, flying in Position mode
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -10));
   c.onPose(1.001, sample6(1.0, Vector3d(3, 4, 9.7)));
   ASSERT_TRUE(c.estimator().initialized());
-  feedPx4(c, 1.204, 4.2, Vector3d(0, 0, -10));
+  feedPx4(c, 1.004, 4.0, Vector3d(0, 0, -10));
   c.onVehicleStatus(true, true);
   const TickOutput o = c.tick(4.0);
   ASSERT_EQ(o.state, State::SEARCH);
@@ -220,9 +227,10 @@ TEST(Controller, BearingUsesThe6dofPadAltitudeAndHeadingOnceSeen) {
 TEST(Controller, BearingsAreDecimated) {
   // 1 s of 380 Hz bearings, at most one evaluated per 0.04 s: 25 (+/- 1), not 380.
   LandingController c(cfg());
-  feedPx4(c, 0.0, 2.2, Vector3d(0, 0, -10));
+  feedPx4(c, 0.0, 0.996, Vector3d(0, 0, -10));
   for (int i = 0; i < 380; ++i) {
     const double t = 1.0 + i / 380.0;
+    px4At(c, t, Vector3d(0, 0, -10));
     c.onBearing(t + 0.001, bearing1668(t, Vector3d(3, 4, 10)));
   }
   EXPECT_EQ(c.stats().bearings, 380);
@@ -257,15 +265,16 @@ TEST(Controller, BearingsStayFreshWhileTrackingSoTrackFallsBackToHoming) {
 TEST(Controller, TickExtrapolatesTheEstimateWithoutAdvancingTheFilter) {
   // Drone flying north at 1 m/s over a static pad: r(1.097) = r(0.997) - (1, 0, 0) * 0.1.
   LandingController c(cfg());
-  feedPx4(c, 0.0, 1.5, Vector3d(0, 0, -3), Vector3d(1, 0, 0));
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -3), Vector3d(1, 0, 0));
   c.onPose(1.001, sample6(1.0, Vector3d(0.5, -0.2, 3.0)));
+  feedPx4(c, 1.004, 1.096, Vector3d(0, 0, -3), Vector3d(1, 0, 0));
   const TickOutput o = c.tick(1.097);
   ASSERT_TRUE(o.r_valid);
   EXPECT_TRUE(o.r_N.isApprox(Vector3d(0.4, -0.2, 3.0), 1e-9)) << o.r_N.transpose();
   EXPECT_NEAR(c.estimator().time(), 0.997, 1e-12) << "tick must not advance the filter";
-  // A sample stamped before the tick time is still predicted to its own time.
-  c.onPose(1.051, sample6(1.05, Vector3d(0.45, -0.2, 3.0)));
-  EXPECT_NEAR(c.estimator().time(), 1.047, 1e-12);
+  // A sample stamped before the tick time is still predicted to its own time (1.085 - 3 ms).
+  c.onPose(1.098, sample6(1.085, Vector3d(0.415, -0.2, 3.0)));
+  EXPECT_NEAR(c.estimator().time(), 1.082, 1e-12);
   EXPECT_EQ(verdicts(c, Verdict::Accept), 2);
 }
 
@@ -331,10 +340,10 @@ TEST(Controller, HoldRelatchesWhenVelocityControlEnds) {
 TEST(Controller, EngagementDiscardsAStaleEstimateButKeepsAFreshOne) {
   const Vector3d r(0.3, 0.2, 3.0);
   LandingController stale(cfg());
-  feedPx4(stale, 0.0, 1.2, Vector3d(0, 0, -3));
+  feedPx4(stale, 0.0, 1.0, Vector3d(0, 0, -3));
   stale.onPose(1.001, sample6(1.0, r));
   ASSERT_TRUE(stale.estimator().initialized());
-  feedPx4(stale, 1.204, 3.2, Vector3d(0, 0, -3));
+  feedPx4(stale, 1.004, 3.0, Vector3d(0, 0, -3));
   stale.onVehicleStatus(true, true);
   const TickOutput o = stale.tick(3.0);  // estimate 2.0 s old > estimate_fresh_s 1.0
   EXPECT_EQ(o.state, State::SEARCH);
@@ -343,9 +352,10 @@ TEST(Controller, EngagementDiscardsAStaleEstimateButKeepsAFreshOne) {
   EXPECT_EQ(stale.stats().estimator_resets, 1);
 
   LandingController fresh(cfg());
-  feedPx4(fresh, 1.2, 3.2, Vector3d(0, 0, -3));
+  feedPx4(fresh, 1.2, 2.948, Vector3d(0, 0, -3));
   fresh.onPose(2.951, sample6(2.95, r));
   ASSERT_TRUE(fresh.estimator().initialized());
+  feedPx4(fresh, 2.952, 3.0, Vector3d(0, 0, -3));
   fresh.onVehicleStatus(true, true);
   EXPECT_EQ(fresh.tick(3.0).state, State::SEARCH);
   EXPECT_TRUE(fresh.estimator().initialized());
@@ -357,7 +367,7 @@ TEST(Controller, EngagementDiscardsAStaleEstimateButKeepsAFreshOne) {
 
 TEST(Controller, VelocityResetCounterInflatesPadVelocityVariance) {
   LandingController c(cfg());
-  feedPx4(c, 0.0, 1.2, Vector3d(0, 0, -3));
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -3));
   c.onPose(1.001, sample6(1.0, Vector3d(0.5, -0.2, 3.0)));
   const double p0 = c.estimator().P()(3, 3);
   LocalPosition lp = lpAt(Vector3d(0, 0, -3));
@@ -370,9 +380,10 @@ TEST(Controller, VelocityResetCounterInflatesPadVelocityVariance) {
 
 TEST(Controller, NonFinitePixhawkDataIsIgnored) {
   LandingController c(cfg());
-  feedPx4(c, 0.0, 1.2, Vector3d(0, 0, -3));
+  feedPx4(c, 0.0, 1.1, Vector3d(0, 0, -3));
   c.onPose(1.101, sample6(1.1, Vector3d(0.5, -0.2, 3.0)));
   ASSERT_TRUE(c.estimator().initialized());
+  feedPx4(c, 1.104, 1.2, Vector3d(0, 0, -3));
   const double nan = std::numeric_limits<double>::quiet_NaN();
   c.onLocalPosition(1.204, lpAt(Vector3d(nan, 0, -3), Vector3d(nan, 0, 0)));
   c.onAttitude(1.204, Eigen::Quaterniond(nan, 0, 0, 0));
@@ -390,7 +401,9 @@ TEST(Controller, NonFinitePixhawkDataIsIgnored) {
 TEST(Controller, DisarmIsRepeatedAtMostEveryCommandRepeatS) {
   // TRACK at the commit height (sensor 0.477 - 0.127 = 0.35 m, |e_xy| 1 cm, no drift)
   // -> COMMIT; land detected -> TOUCHDOWN, which asks for Disarm on every step. Over 2 s
-  // of 50 Hz ticks the node sends it every 0.5 s: 4 or 5 commands, not 100.
+  // of 50 Hz ticks the node sends it every 0.5 s: 4 or 5 commands, not 100. Meanwhile it
+  // keeps commanding the commit descent: PX4 takes a position hold even slightly above the
+  // drone as a take-off request, clears `landed` and then refuses to disarm.
   LandingController c(cfg());
   feedPx4(c, 0.0, 0.996, Vector3d(0, 0, -0.477));
   c.onVehicleStatus(true, true);
@@ -402,10 +415,289 @@ TEST(Controller, DisarmIsRepeatedAtMostEveryCommandRepeatS) {
     const TickOutput o = c.tick(1.3 + 0.02 * k);
     ++ticks;
     EXPECT_EQ(o.state, State::TOUCHDOWN);
-    EXPECT_FALSE(o.velocity) << "position hold while disarming";
+    EXPECT_TRUE(o.velocity);
+    EXPECT_TRUE(o.velocity_N.isApprox(Vector3d(0, 0, 0.35))) << "still pushing down onto the pad";
     if (o.vehicle_command && *o.vehicle_command == Command::Kind::Disarm) ++disarms;
   }
   EXPECT_EQ(ticks, 100);
   EXPECT_GE(disarms, 4);
   EXPECT_LE(disarms, 5);
+}
+
+// ---------------------------------------------------------------- final review (Tasks 9-10)
+// Values that are latched and then go out of date, time that restarts, and blind flight.
+
+TEST(Controller, ArmingInOffboardHoldsWhereTheDroneIsNotWhereItLastLanded) {
+  // PX4 stays in Offboard after a landing disarms it. The drone is carried 7.2 m away and
+  // armed again without leaving Offboard. A hold still latched at the old touchdown point
+  // would make PX4 take off and fly there.
+  LandingController c(cfg());
+  px4At(c, 0.0, Vector3d(0, 0, -0.27), Vector3d::Zero(), 0.2);
+  c.onVehicleStatus(true, true);
+  EXPECT_TRUE(c.tick(0.02).hold_N.isApprox(Vector3d(0, 0, -0.27)));
+  c.onVehicleStatus(false, true);  // disarmed by the landing, still in Offboard
+  px4At(c, 0.04, Vector3d(-4, -6, -0.23), Vector3d::Zero(), 1.0);
+  c.tick(0.05);
+  c.onVehicleStatus(true, true);  // armed again
+  const TickOutput o = c.tick(0.07);
+  EXPECT_EQ(o.state, State::SEARCH);
+  EXPECT_FALSE(o.velocity);
+  EXPECT_TRUE(o.hold_N.isApprox(Vector3d(-4, -6, -0.23))) << o.hold_N.transpose();
+  EXPECT_NEAR(o.yaw, 1.0, 1e-12);
+}
+
+TEST(Controller, EkfResetsMoveTheLatchedHoldAndYaw) {
+  // Holding in Offboard when PX4's EKF resets its estimate by (+0.7 N, -0.4 E, +1.2 D) and
+  // +0.1 rad. The drone has not moved, so the hold must move with the frame; the old
+  // coordinates would send it 1.4 m away.
+  LandingController c(cfg());
+  px4At(c, 0.0, Vector3d(1, 2, -5), Vector3d::Zero(), 0.5);
+  c.onVehicleStatus(true, true);
+  c.tick(0.01);
+  LocalPosition lp = lpAt(Vector3d(1.7, 1.6, -3.8), Vector3d::Zero(), 0.6);
+  lp.xy_reset_counter = lp.z_reset_counter = lp.heading_reset_counter = 1;
+  lp.delta_xy = Eigen::Vector2d(0.7, -0.4);
+  lp.delta_z = 1.2;
+  lp.delta_heading = 0.1;
+  for (const double t : {0.02, 0.04}) {  // the second message has the same counters: no second shift
+    c.onLocalPosition(t, lp);
+    const TickOutput o = c.tick(t + 0.01);
+    EXPECT_TRUE(o.hold_N.isApprox(Vector3d(1.7, 1.6, -3.8), 1e-12)) << o.hold_N.transpose();
+    EXPECT_NEAR(o.yaw, 0.6, 1e-12);
+  }
+}
+
+TEST(Controller, EkfHeightResetMovesThePadAltitude) {
+  // 6DOF puts the pad top at local z -0.3 (drone at -10, pad 9.7 m below). A height reset of
+  // +1.2 m puts the drone at -8.8, so the pad is at +0.9 and still 9.7 m below.
+  LandingController c(cfg());
+  c.onVehicleStatus(true, false);
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -10));
+  c.onPose(1.001, sample6(1.0, Vector3d(3, 4, 9.7)));
+  LocalPosition lp = lpAt(Vector3d(0, 0, -8.8));
+  lp.z_reset_counter = 1;
+  lp.delta_z = 1.2;
+  c.onLocalPosition(1.004, lp);
+  for (int k = 0; k < 749; ++k) {
+    c.onAttitude(1.008 + 0.004 * k, yawQ(0.0));
+    c.onLocalPosition(1.008 + 0.004 * k, lp);
+  }
+  c.onVehicleStatus(true, true);
+  ASSERT_EQ(c.tick(4.0).state, State::SEARCH);  // the 3 s old estimate is discarded
+  c.onBearing(4.001, bearing1668(4.0, Vector3d(3, 4, 9.7)));
+  ASSERT_TRUE(c.estimator().initialized());
+  EXPECT_NEAR(c.estimator().r().z(), 9.7, 1e-6);
+}
+
+TEST(Controller, ClockGoingBackwardsStartsOver) {
+  // A session is in COMMIT at t = 100. The sim world is restarted with the node left
+  // running, so time restarts near 0 and the drone is 10 m up. Ages against the old session
+  // are negative, i.e. "fresh": without a reset the node keeps committing to the ground with
+  // no sensor data, and drops all new PX4 data as out of order.
+  LandingController c(cfg());
+  feedPx4(c, 99.0, 99.996, Vector3d(0, 0, -0.477));
+  c.onVehicleStatus(true, true);
+  const auto a = run(c, 100.0, 100.2, Vector3d(0.01, 0, 0.477), true, false, Vector3d(0, 0, -0.477));
+  ASSERT_EQ(a.back().state, State::COMMIT);
+
+  feedPx4(c, 5.0, 5.2, Vector3d(0, 0, -10));
+  const TickOutput first = c.tick(5.2);
+  EXPECT_EQ(first.state, State::SEARCH);
+  EXPECT_TRUE(first.state_changed) << "the jump out of COMMIT must reach /landing/state";
+  EXPECT_FALSE(first.velocity) << "no descent on the old session's estimate";
+  EXPECT_TRUE(first.hold_N.isApprox(Vector3d(0, 0, -10)));
+  EXPECT_FALSE(c.estimator().initialized());
+  EXPECT_EQ(c.stats().clock_resets, 1);
+  feedPx4(c, 5.204, 5.4, Vector3d(0, 0, -10));
+  c.onPose(5.401, sample6(5.4, Vector3d(0.5, 0, 3.0)));
+  EXPECT_TRUE(c.estimator().initialized()) << "the new session's samples are used";
+}
+
+TEST(Controller, BlindExtrapolationIntegratesTheVelocityHistory) {
+  // Last sample at 1.000 (filter at 0.997), then blind. The drone flies north at 1 m/s
+  // until 1.5, then stands still. By 2.0 it has moved 0.503 m, plus 2 mm for the 4 ms ramp
+  // between the last two velocities: r = 0.8 - 0.505 = 0.295. The latest velocity (0) times
+  // the whole gap would say it never moved.
+  LandingController c(cfg());
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -3), Vector3d(1, 0, 0));
+  c.onPose(1.001, sample6(1.0, Vector3d(0.8, -0.2, 3.0)));
+  feedPx4(c, 1.004, 1.5, Vector3d(0, 0, -3), Vector3d(1, 0, 0));
+  feedPx4(c, 1.504, 2.0, Vector3d(0, 0, -3));
+  const TickOutput o = c.tick(2.0);
+  ASSERT_TRUE(o.r_valid);
+  EXPECT_NEAR(o.r_N.x(), 0.295, 1e-6);
+  EXPECT_NEAR(o.r_N.y(), -0.2, 1e-9);
+  EXPECT_NEAR(o.r_N.z(), 3.0, 1e-9);
+}
+
+TEST(Controller, SampleAfterAGapDoesNotInventAPadVelocity) {
+  // 0.15 s without samples, in which the drone flies at 2 m/s until 1.1 and then stops:
+  // displacement from 0.997 = 2 * 0.103 + 0.004 = 0.210, so the next sample is at
+  // 0.8 - 0.21 = 0.59. Predicting the gap with the final velocity (0) instead puts the whole
+  // 0.21 m down to a moving pad (about -1.3 m/s), which the controller then follows.
+  LandingController c(cfg());
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -3), Vector3d(2, 0, 0));
+  c.onPose(1.001, sample6(1.0, Vector3d(0.8, 0, 3.0)));
+  feedPx4(c, 1.004, 1.1, Vector3d(0, 0, -3), Vector3d(2, 0, 0));
+  feedPx4(c, 1.104, 1.148, Vector3d(0, 0, -3));
+  c.onPose(1.151, sample6(1.15, Vector3d(0.59, 0, 3.0)));
+  ASSERT_EQ(verdicts(c, Verdict::Accept), 2);
+  EXPECT_NEAR(c.estimator().vPad().x(), 0.0, 0.02);
+}
+
+TEST(Controller, BearingBeforeAny6dofUsesTheHomeAltitude) {
+  // process.md §5: until 6DOF is seen, pad altitude = home altitude. The EKF height drifted
+  // to +0.8 between boot and take-off, so home is at local z 0.8, and the pad top is 0.187 m
+  // below the body's resting height: z = 0.987. At z = -9.2 that is 10.187 m below the body.
+  ControllerConfig k = cfg();
+  k.pad_altitude_from_home = true;
+  k.pad_below_home_m = 0.187;
+  LandingController c(k);
+  c.onLandDetected(true);
+  feedPx4(c, 0.0, 0.5, Vector3d(0, 0, 0.8));
+  c.onVehicleStatus(true, false);  // arms on the ground: home
+  c.onLandDetected(false);
+  feedPx4(c, 0.504, 1.0, Vector3d(0, 0, -9.2));
+  c.onBearing(1.001, bearing1668(1.0, Vector3d(3, 4, 10.187)));
+  ASSERT_TRUE(c.estimator().initialized());
+  EXPECT_NEAR(c.estimator().r().z(), 10.187, 1e-9);
+}
+
+TEST(Controller, BearingIsRejectedWhileThePadAltitudeIsUnknown) {
+  // The node was started in flight: it never saw the drone arm on the ground, so there is no
+  // home altitude, and a bearing alone says nothing about distance.
+  ControllerConfig k = cfg();
+  k.pad_altitude_from_home = true;
+  LandingController c(k);
+  c.onVehicleStatus(true, false);
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -10));
+  c.onBearing(1.001, bearing1668(1.0, Vector3d(3, 4, 10)));
+  EXPECT_FALSE(c.estimator().initialized());
+  EXPECT_EQ(c.stats().bearings_rejected, 1);
+}
+
+TEST(Controller, ArmingForgetsThePadAltitudeOfThePreviousFlight) {
+  // Flight 1 sees 6DOF: pad top at local z -0.3. Between flights the EKF height drifts by
+  // 1 m, and flight 2 arms at z 0.9 (home, pad level). At z -9.1 the pad is 10 m below, not
+  // the 8.8 m the old pad altitude would give.
+  ControllerConfig k = cfg();
+  k.pad_altitude_from_home = true;
+  LandingController c(k);
+  c.onLandDetected(true);
+  feedPx4(c, 0.0, 0.2, Vector3d(0, 0, 0));
+  c.onVehicleStatus(true, false);
+  c.onLandDetected(false);
+  feedPx4(c, 0.204, 1.0, Vector3d(0, 0, -10));
+  c.onPose(1.001, sample6(1.0, Vector3d(3, 4, 9.7)));
+  ASSERT_TRUE(c.estimator().initialized());
+  c.onLandDetected(true);
+  c.onVehicleStatus(false, false);
+  feedPx4(c, 1.004, 2.0, Vector3d(0, 0, 0.9));
+  c.onVehicleStatus(true, false);
+  c.onLandDetected(false);
+  feedPx4(c, 2.004, 4.0, Vector3d(0, 0, -9.1));
+  c.onVehicleStatus(true, true);
+  ASSERT_EQ(c.tick(4.0).state, State::SEARCH);
+  c.onBearing(4.001, bearing1668(4.0, Vector3d(3, 4, 10)));
+  ASSERT_TRUE(c.estimator().initialized());
+  EXPECT_NEAR(c.estimator().r().z(), 10.0, 1e-6);
+}
+
+TEST(Controller, BearingThatArrivesBeforeItsPx4DataDoesNotUseUpTheSlot) {
+  // PX4 data is 25 ms old (the buffers bridge 20 ms), so the first bearing cannot be used.
+  // The next frame, 2.6 ms later, can; it must not be skipped as "too soon after the last".
+  LandingController c(cfg());
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -10));
+  c.onBearing(1.029, bearing1668(1.028, Vector3d(3, 4, 10)));
+  EXPECT_EQ(c.stats().bearings_fused, 0);
+  px4At(c, 1.030, Vector3d(0, 0, -10));
+  c.onBearing(1.0316, bearing1668(1.0306, Vector3d(3, 4, 10)));
+  EXPECT_EQ(c.stats().bearings_fused, 1);
+}
+
+TEST(Controller, HomingRecoversHalfASecondAfterTheLastBearing) {
+  // process.md §8: HOMING -> RECOVER when 1668 is lost for 0.5 s (plus the 0.1 s for which
+  // the last bearing still counts as current, plus one tick).
+  LandingController c(cfg());
+  feedPx4(c, 0.0, 0.996, Vector3d(0, 0, -10));
+  c.onVehicleStatus(true, true);
+  const Vector3d r(0.3, 0.2, 10.0), p(0, 0, -10);
+  ASSERT_EQ(run(c, 1.0, 1.5, r, false, true, p).back().state, State::HOMING);
+  const auto b = run(c, 1.5, 2.8, r, false, false, p);
+  int k = 0;
+  while (k < static_cast<int>(b.size()) && b[k].state != State::RECOVER) ++k;
+  ASSERT_LT(k, static_cast<int>(b.size()));
+  EXPECT_GE(0.02 * k, 0.48);
+  EXPECT_LE(0.02 * k, 0.64);
+}
+
+TEST(Controller, LosingBothSensorsGoesStraightToRecover) {
+  // process.md §8: TRACK -> RECOVER when 6DOF and 1668 are both lost: climb once 6DOF has
+  // been gone for lost_s (0.3 s), not after a detour through HOMING.
+  LandingController c(cfg());
+  feedPx4(c, 0.0, 0.996, Vector3d(0, 0, -3));
+  c.onVehicleStatus(true, true);
+  const Vector3d r(0.3, 0.2, 3.0);
+  ASSERT_EQ(run(c, 1.0, 1.5, r, true, true).back().state, State::TRACK);
+  const auto b = run(c, 1.5, 2.2, r, false, false);
+  int k = 0;
+  while (k < static_cast<int>(b.size()) && !b[k].state_changed) ++k;
+  ASSERT_LT(k, static_cast<int>(b.size()));
+  EXPECT_EQ(b[k].state, State::RECOVER);
+  EXPECT_NEAR(0.02 * k, 0.3, 0.03);
+  EXPECT_LT(b[k].velocity_N.z(), 0.0) << "climbing";
+}
+
+TEST(Controller, NoStaleHoldWhenThePositionIsInvalidAsVelocityControlEnds) {
+  // Engaged at (0, 0, -3); by the time velocity control ends (RECOVER -> EXIT, ~3.3 s after
+  // the last sample) the drone is at (5, 0, -8) and PX4's position is invalid. The old hold
+  // point is 7 m away: command zero velocity until a position is available, then hold there.
+  LandingController c(cfg());
+  feedPx4(c, 0.0, 0.996, Vector3d(0, 0, -3));
+  c.onVehicleStatus(true, true);
+  ASSERT_TRUE(run(c, 1.0, 1.5, Vector3d(0.3, 0.2, 3.0), true, false).back().velocity);
+  const Vector3d p(5, 0, -8);
+  bool exited = false;
+  TickOutput o;
+  for (int k = 0; k < 250; ++k) {
+    const double t = 1.5 + 0.02 * k;
+    LocalPosition lp = lpAt(p);
+    lp.xy_valid = lp.z_valid = k >= 200;  // position invalid from 1.5 s to 5.5 s
+    c.onAttitude(t, yawQ(0.0));
+    c.onLocalPosition(t, lp);
+    o = c.tick(t);
+    exited = exited || o.state == State::EXIT;
+    if (!exited) continue;
+    if (k < 200) {
+      EXPECT_TRUE(o.velocity && o.velocity_N.isZero()) << "t = " << t;
+    } else {
+      EXPECT_FALSE(o.velocity);
+      EXPECT_TRUE(o.hold_N.isApprox(p)) << "t = " << t << ": " << o.hold_N.transpose();
+    }
+  }
+  EXPECT_TRUE(exited);
+}
+
+TEST(Controller, Px4HoldIsRequestedAgainUntilPx4LeavesOffboard) {
+  // /fmu/in is best effort, so the one SetModeHold of EXIT can be lost. SEARCH times out
+  // after 1 s here; PX4 stays in Offboard until 3.2 s: requests at ~1.04, 1.54, 2.04, 2.54,
+  // 3.04. Once PX4 has left Offboard, none.
+  ControllerConfig k = cfg();
+  k.fsm.search_timeout_s = 1.0;
+  LandingController c(k);
+  px4At(c, 0.0, Vector3d(0, 0, -5));
+  c.onVehicleStatus(true, true);
+  int sent = 0;
+  for (int i = 1; i <= 160; ++i) {
+    px4At(c, 0.02 * i, Vector3d(0, 0, -5));
+    const TickOutput o = c.tick(0.02 * i);
+    if (o.vehicle_command) {
+      EXPECT_EQ(*o.vehicle_command, Command::Kind::SetModeHold);
+      ++sent;
+    }
+  }
+  EXPECT_GE(sent, 4);
+  EXPECT_LE(sent, 5);
+  c.onVehicleStatus(true, false);
+  for (int i = 161; i <= 220; ++i) EXPECT_FALSE(c.tick(0.02 * i).vehicle_command.has_value());
 }

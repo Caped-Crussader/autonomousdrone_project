@@ -17,8 +17,8 @@
 
 namespace landing_offboard {
 
-// Velocity control for Command::Velocity; position control for everything else
-// (HoldPosition, and the hold streamed while SetModeHold / Disarm are sent).
+// Velocity control for Command::Velocity, position control for every other kind. The node
+// passes the kind of setpoint it streams (LandingController::TickOutput::velocity).
 px4_msgs::msg::OffboardControlMode makeOffboardMode(landing_core::Command::Kind k);
 // Position hold at p_N (NED); velocity, acceleration, jerk and yaw rate NaN (= unused).
 px4_msgs::msg::TrajectorySetpoint makeHoldSetpoint(const Eigen::Vector3d& p_N, float yaw);

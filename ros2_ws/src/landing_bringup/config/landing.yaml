@@ -7,8 +7,8 @@
 #   ros2 run landing_offboard landing_offboard_node --ros-args \
 #     --params-file ros2_ws/src/landing_bringup/config/landing.yaml -p use_sim_time:=true
 #
-# A misspelt key here is silently ignored: the node then uses its built-in default. Check the
-# value with `ros2 param get /landing_offboard_node <name>` (the node also logs the key ones).
+# The node refuses to start if a key here is misspelt. It reads the values once, at start-up:
+# to change one, edit this file and restart the node.
 landing_offboard_node:
   ros__parameters:
     # ---- measurement gate (process.md §6) --------------------------------------------------
@@ -70,5 +70,14 @@ landing_offboard_node:
     # At most one 1668 bearing per interval (the sensor gives 380 Hz of strongly correlated
     # rays). Keep it below descent_fresh_s - sensor_latency_s, or HOMING can never descend.
     bearing_min_interval_s: 0.04
-    pad_altitude_fallback_m: 0.0     # pad NED z in PX4's local frame until 6DOF is seen
-    command_repeat_s: 0.5            # repeated DISARM commands at most this often
+    bearing_fresh_s: 0.1             # "1668 still accepted"; must exceed bearing_min_interval_s
+    # Pad altitude for the bearing height until 6DOF is seen. The spec (process.md §5) uses the
+    # home altitude: keep `true` on hardware. SIM ONLY false: SITL's EKF height is 0.2-1.9 m
+    # wrong when PX4 arms and sets home, but right in the air, where local z = 0 is the
+    # body's height at rest after spawning.
+    pad_altitude_from_home: false
+    # Body height at rest above the take-off surface minus pad-top height above it. Sim: x500
+    # base_link rests 0.227 m above the ground, pad top 0.04 m. Measure both for hardware.
+    pad_below_home_m: 0.187
+    command_repeat_s: 0.5            # PX4 Hold / DISARM requests are repeated this often
+    clock_back_tolerance_s: 0.1      # a larger backwards jump of the clock starts over

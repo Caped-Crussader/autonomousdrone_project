@@ -34,6 +34,7 @@ void LandingFsm::enter(State s, double t) {
     t_bearing_last_ = t;
     t_at_floor_.reset();
   }
+  if (s == State::COMMIT) commit_final_ = false;
 }
 
 Command LandingFsm::step(const FsmInputs& in) {
@@ -98,9 +99,14 @@ Command LandingFsm::step(const FsmInputs& in) {
     }
 
     case State::COMMIT:
-      // No abort below the commit height for sensor loss; only for mode loss / disarm.
+      // No abort below the commit height for sensor loss; only for mode loss / disarm, and,
+      // if commit_abort_exy_m is set, for being blown off the pad while still airborne.
+      if (in.estimate_valid && in.h_sensor < c_.commit_abort_min_h_m) commit_final_ = true;
       if (!engaged) enter(State::IDLE, t);
       else if (in.landed) enter(State::TOUCHDOWN, t);
+      else if (c_.commit_abort_exy_m > 0.0 && !commit_final_ && in.estimate_valid &&
+               in.r_N.head<2>().norm() > c_.commit_abort_exy_m)
+        enter(State::RECOVER, t);
       break;
 
     case State::TOUCHDOWN:

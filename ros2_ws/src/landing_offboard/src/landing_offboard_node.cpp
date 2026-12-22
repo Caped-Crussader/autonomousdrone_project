@@ -207,6 +207,8 @@ class LandingOffboardNode : public rclcpp::Node {
     num("estimate_fresh_s", c.fsm.estimate_fresh_s);
     num("descent_fresh_s", c.fsm.descent_fresh_s);
     num("track_descent_vrel_max_m_s", c.fsm.track_descent_vrel_max_m_s);
+    num("commit_abort_exy_m", c.fsm.commit_abort_exy_m);
+    num("commit_abort_min_h_m", c.fsm.commit_abort_min_h_m);
     // Wrapper
     vec3("mount_t_BS", c.mount.t_BS);
     num("sensor_latency_s", c.sensor_latency_s);

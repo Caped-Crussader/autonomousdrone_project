@@ -46,6 +46,13 @@ struct FsmConfig {
   // TRACK descends only while |v_drone_xy - v_pad_xy| is below this (process.md §8,
   // "and while |v_rel_xy| is small"). Starting value; tune in SITL.
   double track_descent_vrel_max_m_s = 0.3;
+  // COMMIT -> RECOVER (climb, look again) when the horizontal error exceeds this: a gust has
+  // blown the drone off the pad. 0 = never, as process.md §8 says; landing.yaml sets it.
+  // Losing the sensor is normal in COMMIT and never aborts it.
+  double commit_abort_exy_m = 0.0;
+  // ... but only while the sensor has not yet been lower than this in this COMMIT. Next to the
+  // pad, or on it, the blind estimate may drift, and a climb would be a take-off.
+  double commit_abort_min_h_m = 0.15;
 };
 
 struct FsmInputs {
@@ -87,6 +94,7 @@ class LandingFsm {
   bool await_disengage_ = false;          // set by EXIT; cleared when Offboard/arming drops
   double t_bearing_last_ = 0.0;           // last step with bearing_fresh (HOMING)
   std::optional<double> t_at_floor_;      // HOMING: since when at the homing floor
+  bool commit_final_ = false;             // COMMIT: has been below commit_abort_min_h_m
   Eigen::Vector2d integral_ = Eigen::Vector2d::Zero();
 };
 

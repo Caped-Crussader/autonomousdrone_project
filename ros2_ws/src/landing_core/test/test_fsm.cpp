@@ -436,6 +436,76 @@ TEST(Fsm, CommitHasNoAbortOnSensorLoss) {
   EXPECT_NEAR(c.v_N.x(), 0.02, 1e-12);  // kp * e, no integral
 }
 
+// Blown off the pad in COMMIT (sima Task 12, S4). Losing the sensor there is expected and never
+// aborts; a large horizontal error while still airborne does, if commit_abort_exy_m is set.
+FsmConfig withCommitAbort() {
+  FsmConfig c;
+  c.commit_abort_exy_m = 0.10;
+  c.commit_abort_min_h_m = 0.15;
+  return c;
+}
+
+// COMMIT without any sensor data; only the dead-reckoned estimate is left.
+FsmInputs blind(double t, double ex, double h) {
+  FsmInputs in = withSixdof(base(t), ex, 0.0, h);
+  in.sixdof_trusted = false;
+  in.estimate_age_s = 0.5;
+  return in;
+}
+
+TEST(Fsm, CommitClimbsWhenBlownOffThePad) {
+  LandingFsm f{withCommitAbort()};
+  const double t = driveTo(f, State::COMMIT);
+  EXPECT_DOUBLE_EQ(f.step(blind(t + kDt, 0.09, 0.32)).v_N.z(), 0.35);
+  EXPECT_EQ(f.state(), State::COMMIT);
+  const Command c = f.step(blind(t + 2 * kDt, 0.11, 0.30));
+  EXPECT_EQ(f.state(), State::RECOVER);
+  EXPECT_DOUBLE_EQ(c.v_N.z(), -0.5);
+}
+
+TEST(Fsm, CommitAbortIsOffByDefault) {  // process.md §8: no abort below the commit height
+  LandingFsm f{FsmConfig{}};
+  const double t = driveTo(f, State::COMMIT);
+  f.step(blind(t + kDt, 1.0, 0.30));
+  EXPECT_EQ(f.state(), State::COMMIT);
+}
+
+TEST(Fsm, CommitNeverAbortsNextToThePad) {
+  // On the pad the blind estimate drifts, in height too. A climb then would be a take-off.
+  LandingFsm f{withCommitAbort()};
+  double t = driveTo(f, State::COMMIT);
+  f.step(blind(t += kDt, 0.02, 0.14));
+  f.step(blind(t += kDt, 0.50, 0.12));
+  EXPECT_EQ(f.state(), State::COMMIT);
+  f.step(blind(t += kDt, 0.50, 0.30));
+  EXPECT_EQ(f.state(), State::COMMIT);
+}
+
+TEST(Fsm, CommitAbortWorksAgainInTheNextCommit) {
+  LandingFsm f{withCommitAbort()};
+  double t = driveTo(f, State::COMMIT);
+  f.step(blind(t += kDt, 0.02, 0.14));  // low: no abort any more
+  FsmInputs left = blind(t += kDt, 0.02, 0.14);
+  left.offboard_active = false;
+  f.step(left);
+  ASSERT_EQ(f.state(), State::IDLE);
+  f.step(base(t += kDt));
+  f.step(withSixdof(base(t += kDt)));
+  f.step(withSixdof(base(t += kDt), 0.01, 0.0, 0.36));
+  ASSERT_EQ(f.state(), State::COMMIT);
+  f.step(blind(t += kDt, 0.11, 0.30));
+  EXPECT_EQ(f.state(), State::RECOVER);
+}
+
+TEST(Fsm, CommitDoesNotAbortWithoutAnEstimate) {
+  LandingFsm f{withCommitAbort()};
+  const double t = driveTo(f, State::COMMIT);
+  FsmInputs in = blind(t + kDt, 1.0, 0.30);
+  in.estimate_valid = false;
+  f.step(in);
+  EXPECT_EQ(f.state(), State::COMMIT);
+}
+
 TEST(Fsm, TouchdownDisarms) {
   LandingFsm f{FsmConfig{}};
   const double t = driveTo(f, State::COMMIT);

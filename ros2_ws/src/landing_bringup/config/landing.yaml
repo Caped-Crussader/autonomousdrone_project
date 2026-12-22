@@ -56,6 +56,12 @@ landing_offboard_node:
     estimate_fresh_s: 1.0
     descent_fresh_s: 0.06            # sima final review: descend only on fresh data
     track_descent_vrel_max_m_s: 0.3  # sima final review: TRACK holds altitude while drifting
+    # COMMIT climbs back to RECOVER when a gust has blown the drone further than this off the pad
+    # centre, but only until the sensor has been below commit_abort_min_h_m. Without it (0 = the
+    # "no abort" of process.md §8) an 8 N gust ends in a crash beside the pad (plan S4, sima
+    # Task 12). Pending team sign-off.
+    commit_abort_exy_m: 0.10
+    commit_abort_min_h_m: 0.15
 
     # ---- wrapper (landing_offboard) ---------------------------------------------------------
     control_rate_hz: 50.0

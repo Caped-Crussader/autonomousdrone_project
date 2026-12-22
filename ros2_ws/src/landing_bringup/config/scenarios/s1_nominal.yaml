@@ -1,0 +1,15 @@
+# S1: static pad, nominal start (7.2 m to the side, 10 m up), four headings.
+# Keys: see run_scenario.py. Pass rule: plan Task 12 (docs/superpowers/plans/2026-12-05-simulation-pipeline.md).
+pad_pose: "0 0 0.15 0 0 0"
+drone_spawn_pose:            # yaw 0, 90, 180, 270 deg
+  - "6 4 0 0 0 0"
+  - "6 4 0 0 0 1.5708"
+  - "6 4 0 0 0 3.1416"
+  - "6 4 0 0 0 4.7124"
+takeoff_alt_m: 10.0
+runs: 20
+seed: 100
+timeout_s: 150
+pass:
+  outcomes: [landed_on_pad]
+  touchdown_error_max_m: 0.10

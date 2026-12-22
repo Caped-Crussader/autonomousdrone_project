@@ -1,0 +1,15 @@
+# S4: an 8 N sideways gust for 2 s in TRACK, and another one in COMMIT.
+# Keys: see run_scenario.py. Pass rule: plan Task 12 (docs/superpowers/plans/2026-12-05-simulation-pipeline.md).
+pad_pose: "0 0 0.15 0 0 0"
+drone_spawn_pose: "6 4 0 0 0 0"
+takeoff_alt_m: 10.0
+runs: 20
+seed: 400
+timeout_s: 200
+# The COMMIT gust starts with COMMIT, 0.27 m above touch-down. One that starts 0.6 s later, or while
+# the drone already stands on the pad with its motors running, blows it off (sima worklog, Task 12).
+gust:                        # start_s counts from the first time the landing node enters `state`
+  - {state: TRACK, start_s: 2.0, duration_s: 2.0, force_n: [8.0, 0.0, 0.0]}
+  - {state: COMMIT, start_s: 0.0, duration_s: 2.0, force_n: [8.0, 0.0, 0.0]}
+pass:
+  outcomes: [landed_on_pad]

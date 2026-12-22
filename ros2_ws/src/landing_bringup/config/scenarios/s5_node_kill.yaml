@@ -1,0 +1,12 @@
+# S5: the landing node dies (kill -9) at a random moment of the landing.
+# Keys: see run_scenario.py. Pass rule: plan Task 12 (docs/superpowers/plans/2026-12-05-simulation-pipeline.md).
+pad_pose: "0 0 0.15 0 0 0"
+drone_spawn_pose: "6 4 0 0 0 0"
+takeoff_alt_m: 10.0
+runs: 20
+seed: 500
+timeout_s: 150
+kill_node_at_s: [1.0, 24.0]  # after Offboard is engaged; a landing takes about 25 s
+pass:
+  outcomes: [offboard_lost]
+  hold_within_s: 1.0

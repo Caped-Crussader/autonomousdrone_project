@@ -1,0 +1,10 @@
+# S2: start at the edge of the homing envelope: 12 m up, 9 m to the side (15 m slant).
+# Keys: see run_scenario.py. Pass rule: plan Task 12 (docs/superpowers/plans/2026-12-05-simulation-pipeline.md).
+pad_pose: "0 0 0.15 0 0 0"
+drone_spawn_pose: "7.2 5.4 0 0 0 0"
+takeoff_alt_m: 12.0
+runs: 20
+seed: 200
+timeout_s: 150
+pass:
+  outcomes: [landed_on_pad]

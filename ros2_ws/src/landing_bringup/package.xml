@@ -7,6 +7,8 @@
     Starts the landing simulation (plan Task 11): sim.launch.py (bridge, simulated Kipa,
     landing_offboard_node, XRCE agent), landing.yaml with every threshold and gain, and
     start_px4.sh, which runs PX4 SITL attached to the drone in our Gazebo world.
+    Flies it automatically (plan Task 12): run_scenario.py with config/scenarios/*.yaml,
+    test_pilot.py, landing_monitor.py and summarize.py.
   </description>
   <maintainer email="noreply@example.com">autonomousdrone team</maintainer>
   <license>Proprietary</license>
@@ -19,11 +21,18 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ros2launch</exec_depend>
+  <exec_depend>ros2bag</exec_depend>
+  <exec_depend>rosbag2_storage_mcap</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>px4_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
 
   <test_depend>ament_cmake_test</test_depend>
-  <test_depend>rclpy</test_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>python3-pytest</test_depend>
   <test_depend>rcl_interfaces</test_depend>
-  <test_depend>python3-yaml</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

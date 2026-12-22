@@ -1,0 +1,13 @@
+# S5c: no 6DOF at the homing floor: the small LEDs are seen up to 3.2 m only.
+# Keys: see run_scenario.py. Pass rule: plan Task 12 (docs/superpowers/plans/2026-12-05-simulation-pipeline.md).
+pad_pose: "0 0 0.15 0 0 0"
+drone_spawn_pose: "6 4 0 0 0 0"
+takeoff_alt_m: 10.0
+runs: 20
+seed: 550
+timeout_s: 150
+sensor_overrides:
+  outdoor_scale: 0.4         # 8.0 m -> 3.2 m, below the 5 m floor
+pass:
+  outcomes: [exited]
+  min_sensor_height_m: 4.7

@@ -1284,7 +1284,7 @@ In `t11_gui` the drone sank at up to 1.25 m/s while PX4 believed 0.8 m/s, reache
 5. **Two more launch arguments than the plan: `seed` and `params_file`.** Task 12 needs both. *Cost:* none.
 6. **The `fake_kipa_node` section repeats all sensor-model defaults, and a test compares them.** Otherwise, updating the C++ defaults after the outdoor tests (as the plan says) would do nothing in the sim. *Cost:* change both places, or the test fails.
 7. **`pad_pose`, `pad_moving`, `csv_dir`, `fault_schedule` and `seed` are not in the YAML.** They belong to a single run. *Cost:* none.
-8. **The plan text is unchanged.** Its Task 11 still describes the `make` variant.
+8. **Plan text synced afterwards, at your request:** the params note, startup order, stdin note, Task 11, how Task 12 passes `px4_params` and `sensor_overrides`, and the outdoor-data note. No threshold or pass criterion changed.
 
 ### 7. For Task 12
 

@@ -62,7 +62,7 @@ These apply to every task.
 - Descent cone max(0.08, 0.2·h). Search timeout 30 s; bearing lost 0.5 s; recover timeout 3 s, climbing at 0.5 m/s; commit descent 0.35 m/s.
 - Control loop 50 Hz.
 
-**PX4 SITL params** (set via `PX4_PARAM_<NAME>=<value>` environment variables, applied by PX4's rcS at startup — **except `NAV_DLL_ACT`**, see its row)
+**PX4 SITL params** (set via `PX4_PARAM_<NAME>=<value>` environment variables, applied by PX4's rcS at startup — **except `NAV_DLL_ACT`**, see its row; `start_px4.sh` (Task 11) sets and checks all of them)
 
 | Param | Value | Note |
 |---|---|---|
@@ -107,17 +107,16 @@ These are the most likely ways the sim misleads the team. Each has a pinned test
 
 **Startup order** (verified on this machine on 2026-12-05):
 1. Gazebo world: `scripts/start_world.sh`.
-2. PX4: `PX4_GZ_MODEL_NAME=x500_0 make px4_sitl gz_x500`. PX4 reports "gazebo already running world" and attaches.
-3. XRCE agent.
-4. `ros2 launch landing_bringup sim.launch.py`.
-5. QGC on the host, for watching and manual mode switches.
+2. PX4: `landing_bringup/scripts/start_px4.sh` (Task 11). PX4 reports "gazebo already running world" and attaches. By hand: `PX4_GZ_MODEL_NAME=x500_0 make px4_sitl gz_x500`.
+3. `ros2 launch landing_bringup sim.launch.py`. It also starts the XRCE agent.
+4. QGC on the host, for watching and manual mode switches.
 
 **Verified facts this design relies on:**
 - **Gazebo's stock pose topics are too slow.** `/world/<w>/pose/info` and `dynamic_pose/info` publish at only ~49 Hz, so we add `gz-sim-odometry-publisher-system` to the x500 include in our world (~244 Hz).
 - **Odometry is the model frame's absolute world pose** (Gazebo ENU/FLU), *not* relative to the spawn pose. Measured 2026-12-20 with a yawed spawn: `/model/x500_0/odometry` equals the model's `/world/<w>/pose/info` entry. For the x500, `base_link` is 0.24 m above the model frame (`x500_base` has a model-level `<pose>0 0 .24</pose>`), so `T_W_base_link = T_W_model(odom) · Translation(0, 0, 0.24)`.
 - **Our world SDF must declare no world-level `<plugin>`,** so that PX4's `server.config` (IMU, NavSat, AirPressure, Magnetometer, ApplyLinkWrench, etc.) is loaded. The variables come from `~/Code/PX4-Autopilot/build/px4_sitl_default/rootfs/gz_env.sh`, which must be sourced before `gz sim`.
 - **Home position:** `PX4_HOME_LAT=15.42734419 PX4_HOME_LON=73.9815321 PX4_HOME_ALT=121` sets the world origin to GEC Goa.
-- **PX4 needs open stdin.** Started from a script without a terminal, PX4's `pxh>` prompt loops on EOF and fills disks (537 MB in 2 min). Always start it as `sleep infinity | make px4_sitl gz_x500 …`.
+- **PX4 needs open stdin.** Started from a script without a terminal, PX4's `pxh>` prompt loops on EOF and fills disks (537 MB in 2 min). From a script, start it as `px4 -d` (no prompt, as `start_px4.sh` does) or as `sleep infinity | make px4_sitl gz_x500 …`.
 - **Yaw conventions differ.** Gazebo yaw 0 means nose **east** (ENU/FLU), while PX4 yaw 0 means nose **north** (NED/FRD). A drone spawned at gz yaw 0 reports a PX4 heading of 90°. `landing_core` works only in NED; the conversion happens once, in `kipa_sim::truthToSensorPose` / `nedFromFluEnu`.
 - **ROS timers under sim time** cannot fire faster than `/clock` updates (~250 Hz). The fake sensor therefore generates its 380 Hz frames inside the odometry callback, stamping each frame with its own time (Task 9).
 
@@ -755,22 +754,32 @@ Steps:
 ### Task 11: `landing_bringup` — one-command sim launch
 
 **Files:**
-- Create: `ros2_ws/src/landing_bringup/{package.xml,CMakeLists.txt}`, `launch/sim.launch.py`, `config/landing.yaml`, `scripts/start_px4.sh`
+- Create: `ros2_ws/src/landing_bringup/{package.xml,CMakeLists.txt}`, `launch/sim.launch.py`, `config/landing.yaml`, `scripts/start_px4.sh`, `test/{test_sim_launch.py,test_start_px4.sh}`
   - On `sima`, `config/landing.yaml` already exists (Task 10) with the `landing_offboard_node` section; add the `fake_kipa_node` section.
 
 **Interfaces:**
 - **`landing.yaml`:** every threshold from Global Constraints under the `landing_offboard_node` and `fake_kipa_node` keys, including the ones added on `sima`: `sigma_pos_rel_per_m: 0.03`, `descent_fresh_s: 0.06`, `track_descent_vrel_max_m_s: 0.3`.
-- **`sim.launch.py` args:** `pad_pose`, `pad_moving`, `csv_dir`, `fault_schedule`. (`drone_spawn_pose` is only for `start_world.sh`: the fake uses absolute odometry.) It starts the bridge, `fake_kipa_node`, `landing_offboard_node` (all `use_sim_time:=true`) and `MicroXRCEAgent udp4 -p 8888` (ExecuteProcess).
+  - The `fake_kipa_node` section repeats the `SensorModelConfig` defaults, and a test compares the two. Change both together.
+  - Values that belong to one run (`pad_pose`, `pad_moving`, `csv_dir`, `fault_schedule`, `seed`) are launch arguments, not YAML.
+- **`sim.launch.py` args:** `pad_pose`, `pad_moving`, `csv_dir`, `fault_schedule`, `seed`, and `params_file` (default: `landing.yaml`; give a full copy of it, because missing values fall back to the built-in defaults). (`drone_spawn_pose` is only for `start_world.sh`: the fake uses absolute odometry.)
+  - It starts the bridge, `fake_kipa_node`, `landing_offboard_node` (all `use_sim_time:=true`) and, last, `MicroXRCEAgent udp4 -p 8888` (ExecuteProcess). If an argument is refused, an agent started earlier would be left running.
+  - A typed argument beats `params_file`. For that, `fake_kipa.launch.py` must write typed values under `/fake_kipa_node`: ROS lets a section with the node's name win over `/**`, which is where `launch_ros` puts plain dicts.
 - **`start_px4.sh [--headless]`:**
   - Sources `env.sh` and exports the sim `PX4_PARAM_*` values, `PX4_GZ_MODEL_NAME=x500_0` and the `PX4_HOME_*` values.
-  - Runs `sleep infinity | make -C $PX4_DIR px4_sitl gz_x500` (`HEADLESS=1` if `--headless`).
-  - After `home set`, sets `NAV_DLL_ACT 0` with `px4-param set` and checks it with `px4-param show` (the env var does not work for it). On exit it `px4-param reset`s what it set and runs `px4-param save`, because runtime sets are autosaved into PX4's `parameters.bson`.
+  - Waits for our Gazebo world (30 s), and stops if it is not running. PX4 would otherwise start a Gazebo of its own, without pad or drone.
+  - Runs `px4 -d -w <private dir> $PX4_DIR/build/px4_sitl_default/etc`, with a new `sim_runs/px4/<date>/` for every start (or `PX4_RUN_DIR`).
+    - This replaces `sleep infinity | make … gz_x500` with a param reset on exit (changed 2026-12-22 on `sima`). rcS applies every `PX4_PARAM_*` with `param set`, which is saved, so `make` would leave the sim values, including `COM_RCL_EXCEPT=4`, in the PX4 tree. Ctrl-C also stops PX4 before a reset could run.
+    - PX4 is not rebuilt automatically; the script says so if the binary is missing.
+  - After `home set`, checks every `PX4_PARAM_*`. One that did not take (`NAV_DLL_ACT`) is set again with `px4-param set`; if it still differs, the script stops with an error. The caller can add or change params: `PX4_PARAM_MIS_TAKEOFF_ALT=10 start_px4.sh`.
+  - Ctrl-C or SIGTERM stops PX4. `--headless` sets `HEADLESS=1`, which has no effect while PX4 attaches to our world.
   - Commit it executable: `git update-index --chmod=+x` (this repo has `core.filemode=false`).
 
 - [ ] **Step 1: Write the files.**
 - [ ] **Step 2: Verify.** Run three terminals: `start_world.sh … --gui`, `start_px4.sh` and `ros2 launch landing_bringup sim.launch.py`. Then in QGC take off to 10 m and switch to Offboard.
 
   Expected: an autonomous landing on the pad, as in Task 10 Step 3.
+
+  Run nothing else while the sim flies. On an overloaded computer PX4's estimator misses IMU samples, and the flight looks like a controller bug. `tools/sitl_headless/check_ekf_gaps.py <log.ulg>` tells the two apart.
 - [ ] **Step 3: Update `Startup.txt`'s replacement.** Write `ros2_ws/README.md` §"Run the landing sim" with these three commands plus QGC. (`Startup.txt` itself is git-ignored.)
 - [ ] **Step 4: Commit** — `git commit -m "landing_bringup: one-command sim launch"`
 
@@ -788,8 +797,8 @@ Steps:
   - `fault_schedule`: flat triples `trigger_h_m kind duration_s` (kind 1 DEGRADE, 2 DROPOUT), or a list of such schedules, which the runs take in turn
   - `gust: {start_s, duration_s, force_n: [fx,fy,fz]}`
   - `kill_node_at_s`
-  - `px4_params: {NAME: value}` (applied like `start_px4.sh`: a value equal to the firmware default must be set at runtime, not via `PX4_PARAM_*`)
-  - `sensor_overrides: {...}` (e.g. S5c sets `outdoor_scale: 0.4`, so 6DOF never locks above the 5 m floor)
+  - `px4_params: {NAME: value}` (passed to `start_px4.sh` as `PX4_PARAM_<NAME>`; it also handles values equal to a firmware default)
+  - `sensor_overrides: {...}`, written into a full copy of `landing.yaml` and passed as `params_file:=` (e.g. S5c sets `outdoor_scale: 0.4`, so 6DOF never locks above the 5 m floor)
 - **`test_pilot.py`** (rclpy): wait for `home set`-equivalent (local position `xy_valid`) → send arm (400, p1=1) → `VEHICLE_CMD_NAV_TAKEOFF` (22) and wait until altitude ≥ `takeoff_alt_m − 0.5` → `DO_SET_MODE` Offboard (176, p1=1, p2=6). All with `timestamp=0`.
 - **`landing_monitor.py`** (rclpy, sim time):
   - Subscribes to `/sim/truth/drone_odom`, `/sim/truth/pad_odom` (or uses `pad_pose`), `/fmu/out/vehicle_land_detected`, `/landing/state`, `/kipa_sim/fault_active` and `/fmu/in/trajectory_setpoint` (the commanded descent).
@@ -890,4 +899,4 @@ Steps:
 
 - **Order:** Tasks 1→2→3→4→5→6 need no simulator. Tasks 7–9 need Gazebo. Tasks 10–12 need the full stack. Two people can split this as (3–6) and (7–9) after Task 2, then join at Task 10.
 - **When a test fails,** fix the code, not the test values. The values come from measured data (fact-check §6) or process.md decisions. If a value looks wrong, raise it with the team before changing it.
-- **Outdoor data:** when the outdoor characterisation logs arrive (process.md §9), update `SensorModelConfig` defaults (ranges, σ-vs-distance, relocalize time) and rerun Task 9 Step 4 and Task 12.
+- **Outdoor data:** when the outdoor characterisation logs arrive (process.md §9), update the `SensorModelConfig` defaults and the `fake_kipa_node` section of `landing.yaml` together (ranges, σ-vs-distance, relocalize time) and rerun Task 9 Step 4 and Task 12.

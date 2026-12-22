@@ -1307,7 +1307,7 @@ temporary arrangement; my first version copied them, and you had them removed.)
 
 - **How:** `kipa_sim/scripts/make_pad_model.py` generates `models/kipa_pad` (SDF, three meshes, one texture) from `beacons.yaml` and the sizes read off the photo. Change the script, not the SDF.
 - **The photo confirms the beacon map.** I fitted it to the six small LEDs at their map positions: they agree within 2.4 mm. The box with 1668 comes out at (0.004, 0.299), and the map says (0, 0.29).
-- **⚠ The board is 0.75 × 0.75 m, not 1 × 1 m** as process.md §10 and the plan assume. That is from the photo, to about 1 cm. **Please measure it.** The model uses 0.75 m, for the look and for the collision box.
+- **⚠ The board is 0.75 × 0.75 m, not 1 × 1 m** as process.md §10 and the plan assume. You confirmed the scale: every square is 5 × 5 cm, and the free field in the middle 20 × 20 cm. In the flattened photo the lines are 4.9–5.1 cm apart, and there are 14 squares (70 cm) plus a border of about 2.5 cm on each side. The model uses 0.75 m, for the look and for the collision box.
 - **Beacon positions are unchanged**, so the simulated sensor sees what it saw before.
 
 **The wheels raise the board.** Its top is now 0.15 m above the ground (it was 0.04 m). I chose the wheel size (8 cm), their place (25 cm from the centre lines, clear of the corner LEDs' cables) and this height, because the photo does not show them.
@@ -1321,7 +1321,8 @@ temporary arrangement; my first version copied them, and you had them removed.)
 **Rulings**
 1. **Only the board collides.** Box, cables, housings and wheels are visual. *Cost:* the sim does not show a skid touching the box.
 2. **The LEDs glow so that you can see them.** The real ones are infrared. *Cost:* none; the simulated sensor uses geometry, not the picture.
-3. **`process.md` is unchanged** (the team's spec), and so is Task 12's 0.40 m limit for "on pad". The plan now says that it needs a decision.
+3. **`process.md` is unchanged** (the team's spec).
+4. **Task 12's "on pad" limit is now 0.18 m instead of 0.40 m, at your request, pending team sign-off.** 0.40 m is past the edge of the board (0.375 m). The skid corners reach 0.187 m from the drone's centre, so below 0.188 m they are on the board at any yaw. *Cost:* stricter, but all landings without injected faults so far were within 3.5 cm (with faults: 6.3 cm at worst). S1's 0.10 m limit is unchanged.
 
 **Tests:** `test_world_assets.py` now also checks the board size (box and mesh), that every mesh and texture exists, that the cables are under the board, and that the wheels stand on the ground at the default pose. `test_sim_launch.py` checks that the three places holding the pad height agree. All 175 tests pass.
 

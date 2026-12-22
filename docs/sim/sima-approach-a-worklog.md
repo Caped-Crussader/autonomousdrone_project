@@ -1042,7 +1042,7 @@ The runs used `tools/sitl_headless/session.sh` with `landing_offboard_node` and 
 
 ### 7. Rulings (Task 10)
 
-1. **The glue logic is a ROS-free `LandingController` in `landing_offboard`, with 15 tests (✎ 29 after the review).** I kept it out of `landing_core` so that library's reviewed API stays unchanged. *Cost:* approach B (`landing_mode`) must reuse it, so move it into `landing_core` then.
+1. **The glue logic is a ROS-free `LandingController` in `landing_offboard`, with 15 tests (✎ 30 after the review).** I kept it out of `landing_core` so that library's reviewed API stays unchanged. *Cost:* approach B (`landing_mode`) must reuse it, so move it into `landing_core` then.
 2. **`landing.yaml` is created in Task 10, at its Task 11 path.** It has only the `landing_offboard_node` section. *Cost:* none.
 3. **The filter is predicted before the gate**, so the Mahalanobis distance is evaluated at the sample's own time. The plan lists the gate first. *Cost:* none.
 4. **`sensor_latency_s` = 3 ms (process.md §7)** is subtracted from every sensor stamp. *Cost:* the staleness check includes those 3 ms.
@@ -1059,3 +1059,78 @@ The runs used `tools/sitl_headless/session.sh` with `landing_offboard_node` and 
     - The mode-loss check uses Hold, because Position mode is refused without RC (verified).
 
     *Cost:* the RC/stick override path waits for S5b.
+
+---
+
+## Final review of Tasks 9–10 and the fixes (2026-12-22)
+
+You switched the model to Opus 5.6 and asked me to continue, and to supersede anything that
+looks abnormal. So this session did two things: the fresh-context review that session 2 still
+owed, and an audit of my own session 2 claims against the recorded flights.
+
+**How the review ran.** A `general-purpose` agent on Opus, read-only, with the plan's Review
+Focus and every ruling above. (Session 2's `feature-dev:code-reviewer` had no shell, and was
+stopped before it reported.) It did not just read: it compiled the controller and the fake
+into its own closed-loop harness, ran PX4's position-control sources, and re-read my bags.
+Verdict: *ready with fixes*: 1 critical, 2 important, 9 minor findings, and 4 rulings it
+disagreed with. I checked each claim against the code, the PX4 v1.17 source and the bags
+before changing anything. Every finding held up. One supporting number did not: PX4's velocity messages are 20 ms apart, not 24 ms.
+
+### What was wrong, and what I did
+
+Every fix has a test that I watched fail for the stated reason first.
+
+| # | Problem | Fix | Test (RED → GREEN) |
+|---|---|---|---|
+| **1 critical** | **Arming could send the drone off to where it last landed.** PX4 stays in Offboard after a landing disarms it. The controller kept its hold position latched while in Offboard, armed or not. Carry the drone away, arm it, and it flies back. | The hold follows the drone unless PX4 is armed **and** in Offboard. | `ArmingInOffboardHoldsWhereTheDroneIsNotWhereItLastLanded`, and in SITL (below) |
+| **2** | **A clock that jumps back made old data look new.** Restart the sim world with the node left running, and the ages against the old session are negative, i.e. "fresh". The node would descend blind to the ground from 10 m, and drop all new PX4 data. | A jump back of more than 0.1 s discards everything learned so far. The fake sensor also restarts its model and fault schedule. | `ClockGoingBackwardsStartsOver`, `FakeKipa.WorldResetRestartsTheSensorAndTheFaultSchedule` |
+| **3** | **Wrong height reference before 6DOF.** The spec says home altitude; I had used PX4's local origin. If the EKF height drifts +0.8 m between boot and take-off, the drone never gets low enough to see the pad. The 6DOF pad altitude also survived into the next flight. | Home altitude (local z when PX4 arms on the ground) is the default; without it, bearings are refused. Arming forgets the last flight's pad altitude. The **sim** keeps the local origin, see "Your attention". | `BearingBeforeAny6dofUsesTheHomeAltitude`, `BearingIsRejectedWhileThePadAltitudeIsUnknown`, `ArmingForgetsThePadAltitudeOfThePreviousFlight` |
+| 4 | **TOUCHDOWN streamed a position hold.** PX4 reads a hold even slightly above the drone as a take-off request, clears `landed`, and then refuses every disarm. | Keep descending at 0.35 m/s until disarmed. | `DisarmIsRepeatedAtMostEveryCommandRepeatS` |
+| **5** (raised from minor) | **Blind flight was extrapolated with the latest velocity × the whole gap.** process.md §7 defines an integral. The same shortcut in the filter's prediction invents a moving pad after a sensor gap: −1.23 m/s in the test, which the controller then follows. | Every PX4 velocity is integrated into a displacement, used for both. | `BlindExtrapolationIntegratesTheVelocityHistory`, `SampleAfterAGapDoesNotInventAPadVelocity` |
+| 6 | If PX4's position was invalid on the exact tick velocity control ended, the old hold point stayed for good. | Command zero velocity until there is a valid position, then hold there. | `NoStaleHoldWhenThePositionIsInvalidAsVelocityControlEnds` |
+| 7 | `SetModeHold` was sent once over a best-effort link. | Repeat every 0.5 s until PX4 has left Offboard. | `Px4HoldIsRequestedAgainUntilPx4LeavesOffboard` |
+| 8 | A bearing that arrived before its PX4 data used up the 40 ms slot, so HOMING stopped descending now and then. | Take the slot only once the data is there. | `BearingThatArrivesBeforeItsPx4DataDoesNotUseUpTheSlot` |
+| 9 | `fake_kipa.launch.py`'s defaults overrode `params_file`: Task 11's YAML would have been ignored silently. | Only arguments you type are passed on. | `test_fake_kipa_launch.py` (5 checks failed) |
+| 10 | Fake sensor latencies above ~26 ms were silently clamped, which would have spoiled Task 13's latency sweep. | The history length follows the latency. | `FakeKipa.LatencyMayExceedAFewOdometrySamples` |
+| 11 | A misspelt key in `landing.yaml` was ignored, and `ros2 param set` reported success without any effect. | Unknown keys stop the node with a clear message; parameters are read-only. | Old binary: started with `0.000*d`, "Set parameter successful". New: "unknown parameter(s) … sigma_pos_rel_perm", "read-only" |
+| ruling 7 | `bearing_fresh` doubled the spec's 0.5 s, and losing both signals went through HOMING before climbing. | "Fresh" now means 0.1 s. | `HomingRecoversHalfASecondAfterTheLastBearing` (0.94 s before), `LosingBothSensorsGoesStraightToRecover` |
+
+**Found by my own audit:**
+
+| Problem | Fix | Evidence |
+|---|---|---|
+| **`session.sh` could delete your files.** It ran `rm -rf` on a path built from the run name. An empty name wiped all earlier runs; `../../x` deleted folder `x` of the repo. | Only plain names are accepted. | `tools/sitl_headless/test_session.sh`: 8 names fail → pass, on a throw-away copy |
+| **EKF resets moved the hold.** The reviewer left this out as unmeasured. The bags show a heading reset in flight in all 4 runs (up to 1.85°). PX4 shifts only the last setpoint it received, and we send the old one again 20 ms later. | The latched hold, yaw and pad altitude move with the reset. | `EkfResetsMoveTheLatchedHoldAndYaw`, `EkfHeightResetMovesThePadAltitude` |
+| **The pad height in HOMING was 0.187 m off in the sim.** PX4's local z = 0 is the body's height at rest, not the ground. | `pad_below_home_m: 0.187` | In SITL: the median vertical error in HOMING went from −24.9 cm to between −2.2 and −5.6 cm (4 flights) |
+| **An empty value could be read** in the new displacement code: PX4 data stops for more than 2 s, and the clock then steps back by less than 0.1 s. Rare, but undefined behaviour. | The estimate is invalid until the history covers "now" again. | `NoEstimateWhenTheVelocityHistoryDoesNotReachBackToNow` (aborts → passes) |
+| **My `--carry-and-rearm` pilot tested the wrong thing.** It returned 1 for the good flight too, because it waited for PX4's Land mode to disarm (see below). | It now measures how far the drone moved: limit 0.15 m. | On the two recorded logs: 0.46 m (old node) and 0.05 m (new node) |
+| Several of my session 2 claims were wrong. | Corrected above, marked ✎. | |
+
+### Flights after the fixes
+
+All flights are headless SITL, from about 10 m up and 7.2 m to the side. `rearm_before` flies the node
+**before** the fixes (commit `7531351`); the others fly the fixed one.
+
+| Run | What it does | Touchdown error | Height error in HOMING (median) | Blind-phase position error (max) | Armed again after being carried |
+|---|---|---|---|---|---|
+| `rearm_before` (old node) | land, carry to world (3, 2), arm | 3.4 cm | −24.9 cm | 10.0 cm | **took off by itself:** 0.28 m up and 0.29 m sideways in 6 s, ended 4.9 m away |
+| `rearm_after` | same | 1.0 cm | −2.7 cm | 1.6 cm | stayed: 0.00 m |
+| `yaw_after` (drone yaw 2.0, seed 7) | land | 1.5 cm | −2.7 cm | 6.4 cm | – |
+| `leave_after` | leave Offboard in TRACK | – | −5.6 cm | – | – |
+| `final` (the committed code) | land, carry, arm | 2.9 cm | −2.2 cm | 2.4 cm | stayed: 0.00 m, pilot exit 0 |
+
+- **Leaving Offboard still works.** In `leave_after` the node went to IDLE, and PX4 held 3.59 → 3.67 m for the next 15 s.
+- **TOUCHDOWN now streams a descent** (0.35 m/s down) in every landing, and PX4 disarmed on the first request.
+- **Do not read the touchdown column as an improvement.** All of them are inside the 10 cm limit, and one flight each is too few to compare. The fair comparison for the blind phase is the same flight computed both ways: in `rearm_before`, the old shortcut gives up to 10.0 cm and the integral 5.7 cm.
+- **What is left of the blind error is mostly PX4's.** In `yaw_after`, 3.9 of the 6.4 cm come from PX4's own velocity error over 4 s. The rest is the small pad velocity the filter estimates, times those 4 s.
+- **`rearm_after` shows "pilot exit code 1", and that is not our node.** After the test the pilot asked PX4 to land a drone that already stood on the ground. PX4's land detector wants steady low throttle, never got it in 33 s, and did not disarm. Our node was IDLE by then, and the old one shows the same.
+- **Limit of this test:** the drone was watched for 6 s. PX4 stops counting an Offboard-armed drone as landed after about 2 s and raises the throttle, even though it stays put. So on hardware do not arm in Offboard: take off first, then switch.
+
+**Test suites on the final code** (`colcon test` + `colcon test-result`): `landing_offboard` 37/37 (30 controller and 5 px4_io tests, plus one entry per test program), `kipa_sim` 57/57, `landing_core` 77/77, 0 warnings; `test_session.sh` OK. The PX4 tree is untouched: `parameters.bson` and `dataman` have the same checksums as before Task 9.
+
+### Your attention
+
+1. **`pad_altitude_from_home: false` is for the sim only.** SITL sets home with an error of 0.2–1.9 m, so the spec's rule cannot work there. On hardware, leave it at its default (`true`) and measure `pad_below_home_m` (body height at rest minus pad-top height). The consequence is that the sim does not exercise the hardware path; only unit tests do.
+2. **For Task 12, S3 as written will probably fail.** In the reviewer's harness, a fault injected at 3.0 m costs 0.25–0.32 m of altitude, against S3's limit of 0.10 m: 60 ms until the descent stops, plus braking from 0.8 m/s. Either lower `track_descent_max_m_s` or revisit the limit.
+3. **For Task 12, S4:** a gust during COMMIT is flown blind and without an abort, as the spec says. The reviewer's crude wind model missed the pad by 0.7–1.2 m at 8 N. Only S4 will tell.
+4. **Something to look at with the team:** PX4 takes about 3.7 s on the pad to report `landed`. Until then the node keeps pushing down. That is fine on a static pad, less so on a moving one.

@@ -530,6 +530,19 @@ TEST(Controller, BlindExtrapolationIntegratesTheVelocityHistory) {
   EXPECT_NEAR(o.r_N.z(), 3.0, 1e-9);
 }
 
+TEST(Controller, NoEstimateWhenTheVelocityHistoryDoesNotReachBackToNow) {
+  // PX4 data stops for longer than the 2 s history, then one velocity arrives, stamped 50 ms
+  // ahead of the tick (a clock step inside the tolerance). The displacement at "now" is
+  // unknown, so there is no estimate; it must not be read anyway.
+  LandingController c(cfg());
+  feedPx4(c, 0.0, 1.0, Vector3d(0, 0, -3), Vector3d(1, 0, 0));
+  c.onPose(1.001, sample6(1.0, Vector3d(0.8, -0.2, 3.0)));
+  ASSERT_TRUE(c.tick(1.002).r_valid);
+  feedPx4(c, 4.0, 4.0, Vector3d(0, 0, -3), Vector3d(1, 0, 0));
+  EXPECT_FALSE(c.tick(3.95).r_valid);
+  EXPECT_TRUE(c.tick(4.0).r_valid) << "known again as soon as the clock is back in the history";
+}
+
 TEST(Controller, SampleAfterAGapDoesNotInventAPadVelocity) {
   // 0.15 s without samples, in which the drone flies at 2 m/s until 1.1 and then stops:
   // displacement from 0.997 = 2 * 0.103 + 0.004 = 0.210, so the next sample is at

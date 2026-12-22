@@ -219,12 +219,13 @@ TickOutput LandingController::tick(double now) {
   in.landed = landed_;
   in.sixdof_trusted = gate_.sixdofTrusted(now);
   in.bearing_fresh = bearingFresh(now);
-  bool valid = est_.initialized() && v_now.has_value() && q_now.has_value();
+  const auto disp_now = displacementAt(now);
+  bool valid = est_.initialized() && v_now && q_now && disp_now;
   Eigen::Vector3d r = Eigen::Vector3d::Zero(), v_pad = Eigen::Vector3d::Zero();
   if (valid) {
     // Read-only extrapolation to "now"; the filter itself stays at its own time.
     v_pad = est_.vPad();
-    r = est_.r() + v_pad * (now - est_.time()) - (*displacementAt(now) - disp_est_);
+    r = est_.r() + v_pad * (now - est_.time()) - (*disp_now - disp_est_);
     valid = r.allFinite() && v_pad.allFinite();
   }
   in.estimate_valid = valid;

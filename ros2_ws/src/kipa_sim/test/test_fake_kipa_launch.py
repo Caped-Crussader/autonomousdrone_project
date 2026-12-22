@@ -12,6 +12,7 @@ import tempfile
 import yaml
 from launch import LaunchContext
 
+sys.dont_write_bytecode = True  # importing the launch file must not leave __pycache__ in the source tree
 PKG = sys.argv[1]
 spec = importlib.util.spec_from_file_location('fake_kipa_launch', os.path.join(PKG, 'launch', 'fake_kipa.launch.py'))
 mod = importlib.util.module_from_spec(spec)

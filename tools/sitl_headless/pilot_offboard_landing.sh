@@ -13,9 +13,9 @@
 #      it, which is logged, and then Hold (auto:loiter) is used. Then watch for 15 s.
 #      with --carry-and-rearm: after the landing has disarmed PX4, which stays in Offboard,
 #      move the drone to world (3, 2) as if carried, let the EKF settle, arm again without
-#      leaving Offboard, and watch for 6 s. It must stay where it is (check_landing.py
-#      reports how far it moved), not fly back to where it landed.
-# Exit code 0 = the expected outcome (disarmed / left Offboard), 1 otherwise.
+#      leaving Offboard, and watch for 6 s. It must stay within REARM_MAX_M (0.15 m) of where
+#      it is, not fly back to where it landed. Then it is force-disarmed.
+# Exit code 0 = the expected outcome (disarmed / left Offboard / stayed put), 1 otherwise.
 set -u
 PX4_BIN="${PX4_DIR:-$HOME/Code/PX4-Autopilot}/build/px4_sitl_default/bin"
 NODE_LOG="${NODE_LOG:-$RUN/extra.log}"
@@ -27,18 +27,29 @@ esac
 
 field() { "$PX4_BIN/px4-listener" "$1" -n 1 2>/dev/null | awk -v k="$2:" '$1==k {print $2; exit}'; }
 say() { echo "[pilot $(date +%T)] $*"; }
-local_pos() { echo "local ($(field vehicle_local_position x), $(field vehicle_local_position y), $(field vehicle_local_position z))"; }
+local_xyz() { echo "$(field vehicle_local_position x) $(field vehicle_local_position y) $(field vehicle_local_position z)"; }
+local_pos() { local p; p=$(local_xyz); echo "local (${p// /, })"; }
+# Largest distance (m) between the first "x y z" line on stdin and the later ones.
+max_moved() { awk 'NR==1 {x=$1; y=$2; z=$3; next} {d=sqrt(($1-x)^2+($2-y)^2+($3-z)^2); if (d>m) m=d} END {printf "%.2f", m}'; }
 carry_and_rearm() {
   say "nav_state $(field vehicle_status nav_state) after the landing, $(local_pos); carrying the drone to world (3, 2)"
   gz service -s /world/kipa_landing/set_pose --reqtype gz.msgs.Pose --reptype gz.msgs.Boolean --timeout 3000 \
     --req 'name: "x500_0", position: {x: 3, y: 2, z: 0}'
   sleep 15
-  say "EKF settled at $(local_pos); commander arm, nav_state $(field vehicle_status nav_state)"
+  local track p moved
+  track=$(local_xyz)
+  say "EKF settled at local (${track// /, }); commander arm, nav_state $(field vehicle_status nav_state)"
   "$PX4_BIN/px4-commander" arm
-  for i in 1 2 3 4 5 6; do sleep 1; say "armed+${i}s: arming_state $(field vehicle_status arming_state), $(local_pos)"; done
-  "$PX4_BIN/px4-commander" land
-  for _ in $(seq 30); do sleep 1; [ "$(field vehicle_status arming_state)" != "2" ] && return 0; done
-  return 1
+  for i in 1 2 3 4 5 6; do
+    sleep 1; p=$(local_xyz); track+=$'\n'$p
+    say "armed+${i}s: arming_state $(field vehicle_status arming_state), local (${p// /, })"
+  done
+  moved=$(max_moved <<< "$track")
+  # PX4's Land mode may not disarm a drone that is already on the ground (its land detector
+  # wants steady low throttle), so end the test with a forced disarm.
+  "$PX4_BIN/px4-commander" mode auto:loiter; "$PX4_BIN/px4-commander" disarm -f
+  say "moved ${moved} m in 6 s after arming (limit ${REARM_MAX_M:-0.15} m)"
+  awk -v m="$moved" -v lim="${REARM_MAX_M:-0.15}" 'BEGIN {exit !(m < lim)}'
 }
 
 say "waiting for PX4 to be ready (local position valid)"

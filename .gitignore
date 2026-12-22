@@ -16,6 +16,7 @@
 /gecgoatest1.plan
 CLAUDE.md
 /Research_Papers/
+.superpowers/
 
 # ROS 2 workspace build outputs and sim run outputs
 ros2_ws/build/

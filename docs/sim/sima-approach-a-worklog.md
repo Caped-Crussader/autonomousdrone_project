@@ -1293,3 +1293,42 @@ In `t11_gui` the drone sank at up to 1.25 m/s while PX4 believed 0.8 m/s, reache
 - **One PX4 folder per run:** set `PX4_RUN_DIR`.
 - **Stopping:** SIGINT or SIGTERM to `start_px4.sh` stops PX4. From a bash script use SIGTERM, because background jobs ignore SIGINT.
 - **Run `check_ekf_gaps.py` on every run's log**, and count a run with gaps as invalid, not as failed. Do not run scenarios in parallel.
+
+---
+
+## The pad model now looks like the real pad (2026-12-22)
+
+Your request, with a photo: "can you model the beacon to look more like this? add wheels are the bottom".
+
+**Before:** a dark 1 × 1 m box with red discs. **Now:** the white board with its 5 cm grid and lettering,
+the black controller box with the big LED (1668), six small LEDs in black housings, and four caster
+wheels. The cables run **under** the board. (The cables on top and the yellow tape in the photo were a
+temporary arrangement; my first version copied them, and you had them removed.)
+
+- **How:** `kipa_sim/scripts/make_pad_model.py` generates `models/kipa_pad` (SDF, three meshes, one texture) from `beacons.yaml` and the sizes read off the photo. Change the script, not the SDF.
+- **The photo confirms the beacon map.** I fitted it to the six small LEDs at their map positions: they agree within 2.4 mm. The box with 1668 comes out at (0.004, 0.299), and the map says (0, 0.29).
+- **⚠ The board is 0.75 × 0.75 m, not 1 × 1 m** as process.md §10 and the plan assume. That is from the photo, to about 1 cm. **Please measure it.** The model uses 0.75 m, for the look and for the collision box.
+- **Beacon positions are unchanged**, so the simulated sensor sees what it saw before.
+
+**The wheels raise the board.** Its top is now 0.15 m above the ground (it was 0.04 m). I chose the wheel size (8 cm), their place (25 cm from the centre lines, clear of the corner LEDs' cables) and this height, because the photo does not show them.
+
+| Changed with it | From | To |
+|---|---|---|
+| Default `PAD_POSE` (`start_world.sh`) and `pad_pose` (`fake_kipa_node`) | z = 0.04 | z = 0.15 |
+| `pad_below_home_m` in `landing.yaml` (0.227 m − pad height) | 0.187 | 0.077 |
+| `check_landing.py`, `check_step2.py` | 0.04 fixed | `PAD_Z` argument, default 0.15. Give 0.04 for older recordings. |
+
+**Rulings**
+1. **Only the board collides.** Box, cables, housings and wheels are visual. *Cost:* the sim does not show a skid touching the box.
+2. **The LEDs glow so that you can see them.** The real ones are infrared. *Cost:* none; the simulated sensor uses geometry, not the picture.
+3. **`process.md` is unchanged** (the team's spec), and so is Task 12's 0.40 m limit for "on pad". The plan now says that it needs a decision.
+
+**Tests:** `test_world_assets.py` now also checks the board size (box and mesh), that every mesh and texture exists, that the cables are under the board, and that the wheels stand on the ground at the default pose. `test_sim_launch.py` checks that the three places holding the pad height agree. All 175 tests pass.
+
+**Flight on the new pad** (`wheels_pad`, headless, nothing else running; flown before the cables and tape were removed, which are visual only): SEARCH → HOMING → TRACK →
+COMMIT → TOUCHDOWN → IDLE, 0.8 cm from the centre, no estimator gaps. The drone came to rest with its
+body 0.377 m above the ground, which is 0.15 + 0.227 m.
+
+**First landing with QGC** (by you, 14:15, still on the old pad): 2.8 cm from the centre, no estimator
+gaps in the last 40 s. Before it, the node had given up five times (SEARCH → EXIT), because the drone
+hovered at about 42 m. Beacon 1668 reaches 16.9 m in the sim. The README now lists this.

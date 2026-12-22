@@ -32,6 +32,7 @@ double yawOf(const Eigen::Isometry3d& T) { return std::atan2(T.linear()(1, 0), T
 // Noise-free sensor: the pose output equals the truth exactly (variances aside).
 FakeKipaConfig quietFake() {
   FakeKipaConfig c;
+  c.T_W_pad = Eigen::Isometry3d(Eigen::Translation3d(0, 0, 0.04));
   c.sensor.jitter_pos_m = 0.0;
   c.sensor.att_bias_deg = 0.0;
   c.sensor.att_jitter_deg = 0.0;

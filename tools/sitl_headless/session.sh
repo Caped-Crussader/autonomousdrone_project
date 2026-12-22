@@ -21,7 +21,7 @@
 #
 # Example (Task 9 Step 2):
 #   distrobox enter px4 -- env HZ_AFTER=hover_1m tools/sitl_headless/session.sh step2 \
-#       "0 0 0.06 0 0 0" "0 0 0.04 0 0 0" -- --pattern step2
+#       "0 0 0.17 0 0 0" "0 0 0.15 0 0 0" -- --pattern step2
 set -u
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
 PX4_DIR="${PX4_DIR:-$HOME/Code/PX4-Autopilot}"

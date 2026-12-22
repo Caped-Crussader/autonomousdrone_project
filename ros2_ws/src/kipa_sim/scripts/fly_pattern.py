@@ -247,7 +247,7 @@ class Flier(Node):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--pattern', choices=sorted(PATTERNS), default='step2')
-    ap.add_argument('--pad', default='0 0 0.04', help='pad top-centre "x y z" in the Gazebo world [m]')
+    ap.add_argument('--pad', default='0 0 0.15', help='pad top-centre "x y z" in the Gazebo world [m]')
     ap.add_argument('--truth-topic', default='/sim/truth/drone_odom')
     ap.add_argument('--base-above-model', type=float, default=0.24, help='x500 base_link above the model frame [m]')
     ap.add_argument('--sensor-below-base', type=float, default=0.127, help='sensor below base_link (t_BS z) [m]')

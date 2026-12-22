@@ -8,6 +8,7 @@ Without PART, all parts run at the same time, each in a process and ROS domain o
 """
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -167,6 +168,14 @@ def part_defaults(b):
     prefix = subprocess.run(['ros2', 'pkg', 'prefix', 'kipa_sim'], capture_output=True, text=True, check=True).stdout
     run = b.run(os.path.join(prefix.strip(), 'lib', 'kipa_sim', 'fake_kipa_node'))
     wrong = b.differences(FAKE, b.y[FAKE])
+    # The pad's default height is written down in three places.
+    with open(os.path.join(prefix.strip(), 'share', 'kipa_sim', 'scripts', 'start_world.sh')) as f:
+        pad = [float(v) for v in re.search(r'PAD_POSE="\$\{ARGS\[1\]:-([^}]*)\}"', f.read()).group(1).split()]
+    diff = b.differences(FAKE, {'pad_pose': pad})
+    check('default pad_pose == default PAD_POSE of start_world.sh', not diff, f'(got, want): {diff}')
+    below = b.y[LANDING].get('pad_below_home_m')
+    check('landing.yaml pad_below_home_m == x500 body height at rest (0.227 m) - pad height', same(below, 0.227 - pad[2]),
+          f'got {below}, want {0.227 - pad[2]:.3f}')
     run.stop()
     check('landing.yaml fake_kipa_node == defaults in sensor_model.hpp (change both together, then redo FIDELITY.md)',
           bool(b.y[FAKE]) and not wrong, f'(default, landing.yaml): {wrong}')

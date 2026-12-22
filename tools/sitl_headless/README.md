@@ -19,11 +19,11 @@ Run them inside the `px4` distrobox, after building `ros2_ws`:
 ```bash
 # Task 9 Step 2: hover over the pad, 1 m north, 1 m east, altitude sweep to 7 m
 distrobox enter px4 -- env HZ_AFTER=hover_1m tools/sitl_headless/session.sh step2 \
-    "0 0 0.06 0 0 0" "0 0 0.04 0 0 0" -- --pattern step2
+    "0 0 0.17 0 0 0" "0 0 0.15 0 0 0" -- --pattern step2
 distrobox enter px4 -- bash -c 'source ros2_ws/env.sh && python3 tools/sitl_headless/check_step2.py sim_runs/headless/step2'
 
 # Task 9 Step 4: fidelity flight with CSV export, then the real-log analysis on the CSVs
-distrobox enter px4 -- tools/sitl_headless/session.sh fidelity "0 0 0.06 0 0 0" "0 0 0.04 0 0 0" \
+distrobox enter px4 -- tools/sitl_headless/session.sh fidelity "0 0 0.17 0 0 0" "0 0 0.15 0 0 0" \
     csv_dir:=$PWD/sim_runs/headless/fidelity/fake_csv -- --pattern fidelity
 CSV_ONLY=1 OUT=sim_runs/headless/fidelity/an tools/falcon_log_analysis/run_all.sh none sim_runs/headless/fidelity/fake_csv
 ```
@@ -35,7 +35,7 @@ L="ros2 run landing_offboard landing_offboard_node --ros-args --params-file $PWD
 distrobox enter px4 -- env PX4_EXTRA_ENV=PX4_PARAM_MIS_TAKEOFF_ALT=10 "EXTRA_CMD=$L" \
     PILOT_CMD=$PWD/tools/sitl_headless/pilot_offboard_landing.sh \
     "BAG_TOPICS=/sim/truth/drone_odom /fmu/out/vehicle_status_v1 /fmu/out/vehicle_land_detected /landing/state /landing/pad_rel" \
-    tools/sitl_headless/session.sh t10_land "6 4 0 0 0 0" "0 0 0.04 0 0 0"
+    tools/sitl_headless/session.sh t10_land "6 4 0 0 0 0" "0 0 0.15 0 0 0"
 distrobox enter px4 -- bash -c 'source ros2_ws/env.sh && python3 tools/sitl_headless/check_landing.py sim_runs/headless/t10_land'
 # same, with PILOT_CMD="$PWD/tools/sitl_headless/pilot_offboard_landing.sh --leave-offboard-at TRACK"
 ```

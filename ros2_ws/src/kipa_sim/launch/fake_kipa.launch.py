@@ -3,12 +3,12 @@
 Start the Gazebo world first (scripts/start_world.sh) and PX4 if you want to fly; then:
 
     ros2 launch kipa_sim fake_kipa.launch.py
-    ros2 launch kipa_sim fake_kipa.launch.py pad_pose:="0 0 0.04 0 0 0" csv_dir:=/some/dir \
+    ros2 launch kipa_sim fake_kipa.launch.py pad_pose:="0 0 0.15 0 0 0" csv_dir:=/some/dir \
         fault_schedule:="3.0 1 0  1.0 2 0.5"
 
 Arguments (one left empty is not passed on, so a params_file or the node's default applies):
   pad_pose        "x y z roll pitch yaw" of the pad link in the Gazebo world. Must match the
-                  PAD_POSE given to start_world.sh (node default "0 0 0.04 0 0 0", as there).
+                  PAD_POSE given to start_world.sh (node default "0 0 0.15 0 0 0", as there).
   pad_moving      true: use /sim/truth/pad_odom instead of pad_pose (moving-pad world).
   csv_dir         write vendor-format CSVs (pose_6dof.csv, ...) there; empty = off.
   fault_schedule  flat triples "trigger_h_m kind duration_s ..." (kind 1 DEGRADE, 2 DROPOUT);

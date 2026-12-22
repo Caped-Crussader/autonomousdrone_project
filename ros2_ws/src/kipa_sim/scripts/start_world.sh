@@ -4,7 +4,8 @@
 # Usage (inside the px4 distrobox):
 #   start_world.sh [WORLD_TEMPLATE] [PAD_POSE] [DRONE_POSE] [--gui]
 #     WORLD_TEMPLATE  default: <kipa_sim>/worlds/kipa_landing.sdf.in
-#     PAD_POSE        "x y z roll pitch yaw" (Gazebo ENU), default "0 0 0.04 0 0 0"
+#     PAD_POSE        "x y z roll pitch yaw" (Gazebo ENU), default "0 0 0.15 0 0 0":
+#                     z is the top of the board, 0.15 m when the pad stands on its wheels
 #     DRONE_POSE      default "6 4 0.24 0 0 0"
 #     --gui           also start the Gazebo GUI client (gz sim -g)
 #
@@ -25,7 +26,7 @@ for a in "$@"; do
   if [ "$a" = "--gui" ]; then GUI=1; else ARGS+=("$a"); fi
 done
 TEMPLATE="${ARGS[0]:-${PKG_DIR}/worlds/kipa_landing.sdf.in}"
-PAD_POSE="${ARGS[1]:-0 0 0.04 0 0 0}"
+PAD_POSE="${ARGS[1]:-0 0 0.15 0 0 0}"
 DRONE_POSE="${ARGS[2]:-6 4 0.24 0 0 0}"
 
 pose_ok() { [[ "$1" =~ ^[[:space:]]*(-?[0-9.]+[[:space:]]+){5}-?[0-9.]+[[:space:]]*$ ]]; }

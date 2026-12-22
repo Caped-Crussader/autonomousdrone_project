@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""check_landing.py RUN_DIR [PAD_X PAD_Y] — plan Task 10 Step 3 checks from a session.sh run of
+"""check_landing.py RUN_DIR [PAD_X PAD_Y [PAD_Z]] — plan Task 10 Step 3 checks from a session.sh run of
 landing_offboard_node + pilot_offboard_landing.sh: /landing/state timeline (sim time), PX4
 nav_state changes, touchdown point vs the pad centre (ground truth), and the estimate's error.
 
 Truth: /sim/truth/drone_odom = x500 model frame (absolute world pose, ENU); base_link = +0.24 m
-up; the sensor is 0.127 m below base_link. /landing/pad_rel = pad centre minus body, NED.
+up; the sensor is 0.127 m below base_link. PAD_Z = pad top above the ground, default 0.15 m; for
+recordings made before the pad got its wheels (up to run t11_final) give 0 0 0.04. /landing/pad_rel = pad centre minus body, NED.
 """
 import sys
 
@@ -15,6 +16,7 @@ from rosidl_runtime_py.utilities import get_message
 
 run = sys.argv[1]
 pad = np.array([float(sys.argv[2]), float(sys.argv[3])]) if len(sys.argv) > 3 else np.zeros(2)
+PAD_Z = float(sys.argv[4]) if len(sys.argv) > 4 else 0.15
 r = rosbag2_py.SequentialReader()
 r.open(rosbag2_py.StorageOptions(uri=f'{run}/bag', storage_id='mcap'), rosbag2_py.ConverterOptions('', ''))
 ty = {t.name: get_message(t.type) for t in r.get_all_topics_and_types()}
@@ -47,7 +49,7 @@ truth = lambda t: np.array([np.interp(t, odom[:, 0], odom[:, k]) for k in (1, 2,
 print('state timeline (sim time, truth sensor height above pad top, horizontal distance to pad):')
 for rx, s in states:
     t = sim(rx); p = truth(t)
-    print(f'  {t:8.2f}  {s:10s}  h_sensor {p[2] + 0.24 - 0.127 - 0.04:6.2f} m  xy-dist {np.hypot(*(p[:2] - pad)):5.2f} m')
+    print(f'  {t:8.2f}  {s:10s}  h_sensor {p[2] + 0.24 - 0.127 - PAD_Z:6.2f} m  xy-dist {np.hypot(*(p[:2] - pad)):5.2f} m')
 print('PX4 nav_state/arming changes:', [(round(sim(rx), 2), n, a) for rx, n, a in nav])
 print('land_detected changes:', [(round(sim(rx), 2), l) for rx, l in land])
 t_land = next((sim(rx) for rx, l in land[1:] if l), None)
@@ -70,7 +72,7 @@ ok = np.isfinite(rel[:, 1])
 err = []
 for t, n, e, dn in rel[ok]:
     p = truth(t)
-    tn, te, td = pad[1] - p[1], pad[0] - p[0], (p[2] + 0.24) - 0.04
+    tn, te, td = pad[1] - p[1], pad[0] - p[0], (p[2] + 0.24) - PAD_Z
     err.append((t, n - tn, e - te, dn - td, td))
 err = np.array(err)
 for lo, hi in ((5.5, 20), (1.0, 5.5), (0.3, 1.0)):

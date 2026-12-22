@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""check_step2.py RUN_DIR — plan Task 9 Step 2 open-loop checks from a session.sh run
+"""check_step2.py RUN_DIR [PAD_Z] — plan Task 9 Step 2 open-loop checks from a session.sh run
 (fly_pattern.py --pattern step2): reads RUN_DIR/bag and RUN_DIR/segments.csv.
 
 Truth: /sim/truth/drone_odom is the x500 MODEL frame's world pose; base_link = +0.24 m (level),
-sensor = base_link - 0.127 m, pad top = 0.04 m -> sensor height above pad = odom z + 0.073.
+sensor = base_link - 0.127 m, pad top = PAD_Z (default 0.15 m; 0.04 for recordings made before the
+pad got its wheels) -> sensor height above pad = odom z + 0.113 - PAD_Z.
 """
 import bisect
 import csv
@@ -15,6 +16,8 @@ from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
 run = sys.argv[1]
+PAD_Z = float(sys.argv[2]) if len(sys.argv) > 2 else 0.15
+H_ODOM = 0.24 - 0.127 - PAD_Z  # sensor height above the pad minus odom z
 reader = rosbag2_py.SequentialReader()
 reader.open(rosbag2_py.StorageOptions(uri=f'{run}/bag', storage_id='mcap'), rosbag2_py.ConverterOptions('', ''))
 types = {t.name: t.type for t in reader.get_all_topics_and_types()}
@@ -67,10 +70,10 @@ print(f'   sim span {b - a:.2f} s: {len(P)} poses, frame seq span {frames:.0f} -
 print(f'   largest gap between poses {gaps.max() * 1e3:.1f} ms; gaps > 0.1 s: {int((gaps > 0.1).sum())}')
 T = np.array([truth_at(t - L) for t in P[:, 0]])
 z_base = T[:, 2] + 0.24
-expect_y = -(z_base - 0.127 - 0.04)
+expect_y = -(z_base - 0.127 - PAD_Z)
 err = P[:, 4] - expect_y
 print(f'   sensor height (truth) median {np.median(-expect_y):.3f} m')
-print(f'   y - (-(z_base - 0.127 - 0.04)): median {np.median(err) * 100:+.2f} cm, |max| {np.abs(err).max() * 100:.2f} cm '
+print(f'   y - (-(z_base - 0.127 - PAD_Z)): median {np.median(err) * 100:+.2f} cm, |max| {np.abs(err).max() * 100:.2f} cm '
       f'-> {"PASS" if np.abs(err).max() < 0.05 else "FAIL"} (< 5 cm)')
 print(f'   reported worst-axis sigma median {np.median(P[:, 6]) * 100:.2f} cm')
 # healthy = received while /kipa_sim/fault_active was false (evaluator-only topic; wall rx times)
@@ -96,14 +99,14 @@ for name, col, truthcol, label in (('north_1m', 5, 1, 'z (north)'), ('east_1m', 
 a, b = segs['sweep_up']
 m = (pose[:, 0] >= a) & (pose[:, 0] <= b)
 P = pose[m]
-h_pose = np.array([truth_at(t - L)[2] + 0.073 for t in P[:, 0]])
+h_pose = np.array([truth_at(t - L)[2] + H_ODOM for t in P[:, 0]])
 print('\nD. altitude sweep (segment sweep_up)')
 print(f'   highest sensor height (truth) with a pose: {h_pose.max():.3f} m (expect ~5.7-5.8 m: small-LED range '
       f'8.0 x 0.72 = 5.76 m)')
-hs1668 = [truth_at(t - 1.0 / 380.0)[2] + 0.073 for t, ids in ang if a <= t <= b and 1668 in ids]
-hs_any = [truth_at(t - 1.0 / 380.0)[2] + 0.073 for t, ids in ang if a <= t <= b]
+hs1668 = [truth_at(t - 1.0 / 380.0)[2] + H_ODOM for t, ids in ang if a <= t <= b and 1668 in ids]
+hs_any = [truth_at(t - 1.0 / 380.0)[2] + H_ODOM for t, ids in ang if a <= t <= b]
 print(f'   frames with 1668 during the sweep: {len(hs1668)}, highest sensor height with 1668: {max(hs1668):.3f} m; '
       f'frames above 6.0 m: {sum(h > 6.0 for h in hs_any)}, of which with 1668: {sum(h > 6.0 for h in hs1668)}')
-top = [ids for t, ids in ang if a <= t <= b and truth_at(t - L)[2] + 0.073 > 6.5]
+top = [ids for t, ids in ang if a <= t <= b and truth_at(t - L)[2] + H_ODOM > 6.5]
 if top:
     print(f'   ids seen above 6.5 m: {sorted(set(i for ids in top for i in ids))}')

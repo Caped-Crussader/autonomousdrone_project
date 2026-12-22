@@ -3,7 +3,9 @@
 
 1. The pad model's beacon markers sit at p_link = R_padlink_M * p_M for every beacon in
    config/beacons.yaml (the same R_padlink_M as kipa_sim::R_padlink_M()).
-2. pad_link's collision box is 1 x 1 x 0.04 with its top face at the link origin.
+2. The board is 0.75 x 0.75 m (measured from a photo of the real one) with its top face at
+   the link origin, for the collision box and for the mesh you see. Meshes and textures exist.
+   The cables are under the board. The four wheels stand on the ground when the pad is at start_world.sh's default PAD_POSE.
 3. The world template declares no world-level <plugin> (otherwise PX4's server.config
    systems are not loaded), keeps the x500 odometry publisher at 250 Hz, and has both
    @PAD_POSE@ and @DRONE_POSE@ placeholders.
@@ -54,12 +56,42 @@ if link is not None:
     col = link.find("./collision")
     size = [float(v) for v in col.find("./geometry/box/size").text.split()]
     pose = [float(v) for v in col.find("pose").text.split()]
-    check(size == [1.0, 1.0, 0.04], f"collision size {size}")
+    check(size == [0.75, 0.75, 0.02], f"collision size {size}")
     check(abs(pose[2] + size[2] / 2) < 1e-9, f"collision top face not at link origin: pose z {pose[2]}")
+
+    check(len(link.findall("./collision")) == 1, "only the board may collide (wheels, box and cables are visual)")
+
+    # Every file the model refers to exists; the board mesh is as large as the collision box.
+    files = [e.text for tag in ("uri", "albedo_map") for e in link.iter(tag)]
+    check(len(files) >= 3, f"expected meshes and a texture, got {files}")
+    for f in files:
+        check(f.startswith("model://kipa_pad/"), f"{f}: use a model:// path, so that Gazebo's GUI finds it too")
+        check((PKG / "models" / f.removeprefix("model://")).is_file(), f"missing file {f}")
+    board = PKG / "models" / "kipa_pad" / "meshes" / "board.obj"
+    if board.is_file():
+        verts = [[float(v) for v in ln.split()[1:4]] for ln in board.read_text().splitlines() if ln.startswith("v ")]
+        lo, hi = [min(c) for c in zip(*verts)], [max(c) for c in zip(*verts)]
+        check(all(abs(a - b) < 1e-6 for a, b in zip(lo + hi, [-0.375, -0.375, -0.02, 0.375, 0.375, 0.0])),
+              f"board mesh spans {lo} .. {hi}")
+
+    # The cables run under the board: nothing but the LED modules and the controller box is on top.
+    cables = PKG / "models" / "kipa_pad" / "meshes" / "cables.obj"
+    if cables.is_file():
+        top = max(float(ln.split()[3]) for ln in cables.read_text().splitlines() if ln.startswith("v "))
+        check(top <= -0.02 + 1e-6, f"cables reach z = {top:+.4f} m, but the underside of the board is at -0.02 m")
+
+    # Wheels: cylinders lying on their side; their lowest point is the ground.
+    pad_z = float(re.search(r'PAD_POSE="\$\{ARGS\[1\]:-([^}]*)\}"', (PKG / "scripts" / "start_world.sh").read_text())
+                  .group(1).split()[2])
+    wheels = [v for v in link.findall("./visual") if v.get("name").startswith("wheel_")]
+    check(len(wheels) == 4, f"expected 4 wheels, got {len(wheels)}")
+    for v in wheels:
+        z = float(v.findtext("pose").split()[2]) - float(v.findtext("./geometry/cylinder/radius"))
+        check(abs(z + pad_z) < 1e-6, f"{v.get('name')}: lowest point {z:+.3f} m, but the ground is at {-pad_z:+.3f} m")
 
 world_txt = (PKG / "worlds" / "kipa_landing.sdf.in").read_text()
 check("@PAD_POSE@" in world_txt and "@DRONE_POSE@" in world_txt, "pose placeholders missing")
-world = ET.fromstring(world_txt.replace("@PAD_POSE@", "0 0 0.04 0 0 0").replace("@DRONE_POSE@", "6 4 0.24 0 0 0"))
+world = ET.fromstring(world_txt.replace("@PAD_POSE@", "0 0 0.15 0 0 0").replace("@DRONE_POSE@", "6 4 0.24 0 0 0"))
 w = world.find("./world")
 check(w is not None and w.get("name") == "kipa_landing", "world must be named kipa_landing")
 if w is not None:

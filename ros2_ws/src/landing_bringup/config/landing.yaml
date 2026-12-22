@@ -73,8 +73,8 @@ landing_offboard_node:
     # body's height at rest after spawning.
     pad_altitude_from_home: false
     # Body height at rest above the take-off surface minus pad-top height above it. Sim: x500
-    # base_link rests 0.227 m above the ground, pad top 0.04 m. Measure both for hardware.
-    pad_below_home_m: 0.187
+    # base_link rests 0.227 m above the ground, pad top 0.15 m. Measure both for hardware.
+    pad_below_home_m: 0.077
     command_repeat_s: 0.5            # PX4 Hold / DISARM requests are repeated this often
     clock_back_tolerance_s: 0.1      # a larger backwards jump of the clock starts over
 

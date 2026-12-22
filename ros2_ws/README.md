@@ -51,15 +51,25 @@ ros2_ws/src/landing_bringup/scripts/start_px4.sh
 distrobox enter px4
 source ros2_ws/env.sh
 ros2 launch landing_bringup sim.launch.py
+```
 
-# On the host: QGroundControl. It finds PX4 by itself (UDP 14550).
+Then start QGroundControl in a **new terminal on the host**, without `distrobox enter`. It finds PX4 by
+itself (UDP 14550):
+
+```bash
 ~/Downloads/QGroundControl-x86_64.AppImage
 ```
 
-In QGC:
+QGC hides Offboard mode by default. Show it once: click the flight mode in the top toolbar, expand the
+panel with the arrow at its side, switch on **Edit Displayed Flight Modes**, tick **Offboard**, and
+switch editing off again.
 
-1. **Take off to 10 m** and wait until the drone hovers.
-2. **Change the flight mode to Offboard.** The landing node now flies.
+Then, in QGC:
+
+1. **Take off to 10 m** and wait until the drone hovers. PX4's default is 2.5 m, which is too low: the pad
+   is then out of the sensor's view.
+2. **Change the flight mode to Offboard:** click the flight mode, then click **and hold** Offboard. The
+   landing node now flies. (Not "Precision Landing": that is PX4's own mode, which does not use our node.)
 
 Terminal 3 shows the progress as `state -> …`: SEARCH, HOMING, TRACK, COMMIT, TOUCHDOWN, then IDLE
 once PX4 has disarmed. From 10 m this takes about half a minute. To take back control, switch QGC to
@@ -80,11 +90,12 @@ $B/px4-commander mode offboard
 
 | What | How |
 |---|---|
-| Move the pad or the drone | `start_world.sh "" "PAD_POSE" "DRONE_POSE"`, each `"x y z roll pitch yaw"`. **Give the launch the same pad:** `sim.launch.py pad_pose:="PAD_POSE"`. |
+| Move the pad or the drone | `start_world.sh "" "PAD_POSE" "DRONE_POSE"`, each `"x y z roll pitch yaw"`. For the pad, z is the top of the board: keep `0.15`, so that it stands on its wheels. **Give the launch the same pad:** `sim.launch.py pad_pose:="PAD_POSE"`. |
 | Inject sensor faults | `sim.launch.py fault_schedule:="3.0 1 0  1.0 2 0.5"`: a DEGRADE (1) at 3 m, then a 0.5 s DROPOUT (2) at 1 m |
 | Different sensor noise | `sim.launch.py seed:=7`. Without a seed, every run repeats the same noise. |
 | Save the sensor data as CSV | `sim.launch.py csv_dir:=/some/dir` |
 | Change a threshold or gain | Edit `ros2_ws/src/landing_bringup/config/landing.yaml` and restart terminal 3. For a single run, use `params_file:=` with a changed copy. |
+| Change how the pad looks | Edit the sizes at the top of `ros2_ws/src/kipa_sim/scripts/make_pad_model.py`, run it, and restart terminal 1. |
 | Change a PX4 param | `PX4_PARAM_<NAME>=<value>` in front of `start_px4.sh`. It stops with an error if PX4 does not accept the value. |
 
 `start_px4.sh` runs PX4 in a new folder, `sim_runs/px4/<date>/`, which git ignores. Your PX4 tree and the
@@ -97,10 +108,12 @@ be deleted at any time.
 | Symptom | Cause |
 |---|---|
 | Terminal 2: `no Gazebo world with x500_0 is running` | Start terminal 1 first. |
+| QGC: `No suitable fusermount binary found` | That terminal is inside the distrobox. Start QGC from a host terminal. |
 | QGC refuses Offboard, or drops out of it at once | Terminal 3 is not running, or its landing node has stopped. Look there for `FATAL`, for example a misspelt key in `landing.yaml`. |
 | Terminal 3: the agent stops with `bind error … port: 8888` | Another `MicroXRCEAgent` is already running. PX4 uses that one, so you can carry on. |
 | Terminal 3, after Ctrl-C: `[ERROR] [MicroXRCEAgent-4]: process has died … exit code -2` | Normal: that is how the agent reacts to Ctrl-C. |
 | The drone sinks too fast, or bounces between RECOVER and HOMING just above the pad | Probably an overloaded computer: PX4 then misses sensor samples. In the distrobox, check the flight log with `python3 tools/sitl_headless/check_ekf_gaps.py sim_runs/px4/<date>/log/*/*.ulg`, and don't build or run other heavy jobs while the sim flies. |
+| `state -> SEARCH`, then `EXIT` after 30 s | The sensor cannot see the pad. From the normal start, 7 m to the side, hover between about 5 and 15 m: higher is out of the homing beacon's range, lower is outside the field of view. |
 | The drone lands beside the pad | `pad_pose` differs between terminals 1 and 3. |
 
 ## Test

@@ -101,7 +101,7 @@ struct FakeKipaConfig {
   Eigen::Matrix3d R_BS = vendorMount();
   Eigen::Vector3d t_BS = Eigen::Vector3d(0, 0, 0.127);  // sensor in body FRD [m]
   // Static pad: the world pose of the pad's link frame (for kipa_pad, pad_link = model frame).
-  Eigen::Isometry3d T_W_pad = Eigen::Isometry3d(Eigen::Translation3d(0, 0, 0.04));
+  Eigen::Isometry3d T_W_pad = Eigen::Isometry3d(Eigen::Translation3d(0, 0, 0.15));
   bool pad_moving = false;  // true: use onPadOdom() poses instead of T_W_pad
   std::vector<double> fault_schedule;
   int max_frames_per_odom = 38;  // 0.1 s of frames at most per odometry sample

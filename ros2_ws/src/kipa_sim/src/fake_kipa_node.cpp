@@ -185,7 +185,7 @@ class FakeKipaNode : public rclcpp::Node {
     };
     c.base_link_in_model = vec3(arr("base_link_in_model", {0.0, 0.0, 0.24}, 3));
     c.t_BS = vec3(arr("mount_t_BS", {0.0, 0.0, 0.127}, 3));
-    c.T_W_pad = fromXyzRpy(arr("pad_pose", {0.0, 0.0, 0.04, 0.0, 0.0, 0.0}, 6));
+    c.T_W_pad = fromXyzRpy(arr("pad_pose", {0.0, 0.0, 0.15, 0.0, 0.0, 0.0}, 6));
     c.pad_moving = param<bool>("pad_moving", false);
     c.fault_schedule = param<std::vector<double>>("fault_schedule", {});
     c.max_frames_per_odom = static_cast<int>(param<int64_t>("max_frames_per_odom", c.max_frames_per_odom));

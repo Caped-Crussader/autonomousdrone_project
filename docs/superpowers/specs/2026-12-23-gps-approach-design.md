@@ -1,7 +1,7 @@
 # GPS approach: fly to the pad, then hand over to Offboard
 
 **Date:** 2026-12-23
-**Status:** approved 2026-12-23. The team decisions in section 8 are still open. Built and tested in simulation, not yet on the drone: see [`sim_runs/README.md`](../../../sim_runs/README.md). `process.md` is unchanged.
+**Status:** approved 2026-12-23. The team decisions in section 8 are still open. Built and tested in simulation, not yet on the drone: see [`sim_runs/README.md`](../../../sim_runs/README.md). `process.md` describes it since 2026-12-24, marked as not agreed yet.
 **Changed after approval:** what happens when the drone stops on the way, and when PX4's data stop arriving (section 3, marked ✎). Found while writing the build plan.
 **Changed after the code review of 2026-12-23** (marked ◆): Pause and "Go to location" are recognised by PX4's target, and a failsafe no longer counts as Hold.
 **Applies to:** the static pad, approach A (`landing_offboard`).
@@ -173,6 +173,6 @@ Read from the PX4 v1.17 source, and confirmed in one SITL flight on 2026-12-23 (
 
 1. **Is this part of the February demo?** Suggested: yes, if S7 passes and the field step works in time. Otherwise the pilot flies the approach as planned, and the demo does not depend on this.
 2. **Is a command from a laptop acceptable as the start signal?** It needs a network link to the Raspberry Pi at the field. An RC switch would avoid that but needs more setup. Suggested: start with the laptop command.
-3. **Changes to `process.md`** if this is approved: §8 Engagement (add the approach stage), §10 (S7 rows, with 5 runs each as an exception to its "10 runs per row") and §12 (the new field step).
+3. **Changes to `process.md`** (written on 2026-12-24 as proposals, marked ⏳ there; still to be approved): §8 Engagement (add the approach stage), §10 (S7 rows, with 5 runs each as an exception to its "10 runs per row") and §12 (the new field step).
 
 **Left to the builder:** class and function details, the log wording, and how the scenario scripts are extended.

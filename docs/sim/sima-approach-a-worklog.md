@@ -1647,3 +1647,24 @@ found two important mistakes in the how-to, both corrected: it did not say what 
 climbs to 30 m), and it used the sim's `landing.yaml` for the field, where three of its values are wrong. Three small ones, too.
 
 **Status:** the plan's Tasks 1–7 and the review are done. Before the first real flight: S1–S5c 10 times each, and the checks by hand.
+
+---
+
+## `process.md` brought up to date (2026-12-24)
+
+Asked for: update `process.md`, which was written before the simulation, and add the steps that come after it.
+
+- **Section numbers are unchanged,** because code and documents refer to them.
+- **⏳ marks everything the team has not agreed to yet:** the climb out of COMMIT, the variance limit that grows with distance, the S3 limits, the 18 cm rule and the GPS approach. They are decisions T1–T5 in the new part of §16. T6 (gusts at touch-down) has no solution yet.
+- **Added without a mark,** because they are facts or only describe what was built: the board's size, PX4's behaviour, what is built and what is not, the topics `falcon_driver` must publish, the simulation as it is, and the results.
+- **New steps after the simulation:** a simulation gate (ladder step 0), step 4b, the settings that differ on the drone (§11), what each outdoor measurement decides (§9), and a list of next steps (§13).
+
+**Found while writing:**
+
+- **Ladder steps 4 and 5 cannot be flown yet.** The landing node has no tested setting for "hover, do not descend" or "stop at the commit height".
+- **Two rules contradict each other:** §11 wants Wi-Fi off during flights, but starting the GPS approach from a laptop needs a link to the Pi. It is part of decision T5.
+
+**Rulings**
+
+1. **The state of the driver, the Pi and the drone is what this repo shows,** plus your remark that a team member has `falcon_driver`. *Cost if wrong:* the table in §13 looks worse than reality; the team should correct it.
+2. **The suggestions for T1–T6 are mine,** from the simulation results and the GPS design. *Cost:* none, the team decides.

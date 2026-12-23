@@ -10,15 +10,15 @@
 
 **Spec:** [`docs/superpowers/specs/2026-12-23-gps-approach-design.md`](../specs/2026-12-23-gps-approach-design.md). Read it first; section 4 lists the PX4 traps.
 
-| Task | Result | Needs |
-|---|---|---|
-| 1 | The PX4 behaviour the design relies on is confirmed in SITL | – |
-| 2 | `ApproachManager`, unit-tested | 1 |
-| 3 | `LandingController` and the PX4 messages | 2 |
-| 4 | The node: service, state topic, parameters | 3 |
-| 5 | The scenario tools can fly and judge an approach | 4 |
-| 6 | Scenarios S7a–e, one flight each | 5 |
-| 7 | Batch of 55 flights (about 1.2 hours, unattended) and documentation | 6 |
+| Task | Result                                                              | Needs |
+| ---- | ------------------------------------------------------------------- | ----- |
+| 1    | The PX4 behaviour the design relies on is confirmed in SITL         | –    |
+| 2    | `ApproachManager`, unit-tested                                    | 1     |
+| 3    | `LandingController` and the PX4 messages                          | 2     |
+| 4    | The node: service, state topic, parameters                          | 3     |
+| 5    | The scenario tools can fly and judge an approach                    | 4     |
+| 6    | Scenarios S7a–e, one flight each                                   | 5     |
+| 7    | Batch of 55 flights (about 1.2 hours, unattended) and documentation | 6     |
 
 ## Global Constraints
 
@@ -49,10 +49,12 @@ Cases the spec implies that are most likely to bite an operator. Each has a test
 The spec's section 4 comes from reading source code. If one of these checks fails, stop and go back to the spec before writing any flight code.
 
 **Files:**
+
 - Create: `tools/sitl_headless/check_reposition.py`
 - Modify: `tools/sitl_headless/README.md` (one table row, one command)
 
 **Interfaces:**
+
 - Consumes: `command_fields('arm' | 'takeoff' | 'offboard')` from `ros2_ws/src/landing_bringup/scripts/test_pilot.py`; `session.sh`, which starts the world, PX4 and the agent and then runs `PILOT_CMD`.
 - Produces: nothing for later tasks except the confirmed facts.
 
@@ -60,14 +62,14 @@ The spec's section 4 comes from reading source code. If one of these checks fail
 
 It arms, takes off, waits for Hold (`nav_state` 4), and runs these checks in order. It prints `PASS` or `FAIL`, the name and the measured numbers for each, and exits 1 if any failed. Command 192 always has `param2 = 1`. Altitudes are above sea level: `ref_alt − z`.
 
-| Check | Do | Pass |
-|---|---|---|
-| `fly_to` | 192 to 40 m north, same altitude, `param1` = 3, `param3`/`param4` = NaN | Within 1 m of the target in 25 s; top speed 2.5–3.3 m/s; `nav_state` stays 4 |
-| `hold_does_not_stop` | 192 back to the start; 4 s later 176 (`param1` 1, `param2` 4, `param3` 3) | 3 s later still faster than 2 m/s |
-| `pause_stops` | 192 with every parameter except `param2` = NaN | 4 s later slower than 0.3 m/s and more than 5 m from the start point |
-| `geofence_is_silent` | 192 to 200 m north (`GF_MAX_HOR_DIST` is 80) | `/fmu/out/vehicle_command_ack` says 192, result 0; moved less than 1 m in 4 s |
-| `offboard_from_hold` | Stream a position hold at 50 Hz for 1 s, then 176 (`param1` 1, `param2` 6) | `nav_state` 14 within 2 s |
-| `status_rate` | Measured over the whole flight | Longest gap between two `vehicle_status_v1` messages below 1.0 s |
+| Check                  | Do                                                                              | Pass                                                                            |
+| ---------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `fly_to`             | 192 to 40 m north, same altitude, `param1` = 3, `param3`/`param4` = NaN   | Within 1 m of the target in 25 s; top speed 2.5–3.3 m/s; `nav_state` stays 4 |
+| `hold_does_not_stop` | 192 back to the start; 4 s later 176 (`param1` 1, `param2` 4, `param3` 3) | 3 s later still faster than 2 m/s                                               |
+| `pause_stops`        | 192 with every parameter except `param2` = NaN                                | 4 s later slower than 0.3 m/s and more than 5 m from the start point            |
+| `geofence_is_silent` | 192 to 200 m north (`GF_MAX_HOR_DIST` is 80)                                  | `/fmu/out/vehicle_command_ack` says 192, result 0; moved less than 1 m in 4 s |
+| `offboard_from_hold` | Stream a position hold at 50 Hz for 1 s, then 176 (`param1` 1, `param2` 6)  | `nav_state` 14 within 2 s                                                     |
+| `status_rate`        | Measured over the whole flight                                                  | Longest gap between two `vehicle_status_v1` messages below 1.0 s              |
 
 - [ ] **Step 2: Fly it** (about 3 minutes)
 
@@ -78,6 +80,7 @@ distrobox enter px4 -- env "PX4_EXTRA_ENV=PX4_PARAM_MIS_TAKEOFF_ALT=10 PX4_PARAM
 cat sim_runs/headless/reposition/pilot.log
 distrobox enter px4 -- bash -c 'python3 tools/sitl_headless/check_ekf_gaps.py sim_runs/headless/reposition/px4/log/*/*.ulg'
 ```
+
 Expected: six `PASS` lines, `pilot exit code 0`, and no EKF gaps. With EKF gaps the flight does not count: fly it again.
 
 - [ ] **Step 3: Record and commit**
@@ -95,11 +98,13 @@ git commit -m "docs, tools: GPS approach design and plan; PX4 reposition behavio
 ### Task 2: `ApproachManager` in `landing_core`
 
 **Files:**
+
 - Create: `ros2_ws/src/landing_core/include/landing_core/approach.hpp`, `ros2_ws/src/landing_core/src/approach.cpp`
 - Modify: `ros2_ws/src/landing_core/CMakeLists.txt` (add `src/approach.cpp` to the library and `test_approach` to the test list)
 - Test: `ros2_ws/src/landing_core/test/test_approach.cpp`, moved from `docs/superpowers/plans/2026-12-23-gps-approach/`
 
 **Interfaces:**
+
 - Consumes: nothing.
 - Produces, in namespace `landing_core`:
 
@@ -149,13 +154,14 @@ class ApproachManager {
 ```bash
 git mv docs/superpowers/plans/2026-12-23-gps-approach/test_approach.cpp ros2_ws/src/landing_core/test/
 ```
+
 It holds 15 tests. They passed on a throwaway prototype, and each of six deliberately broken versions of it failed at least one.
 
 - [ ] **Step 2: Build; expect it to fail** with `landing_core/approach.hpp: No such file or directory`
-
 - [ ] **Step 3: Implement `approach.hpp` and `approach.cpp`**
 
 What the tests leave open:
+
 - `start()` checks in this order: already running, armed, landed, Hold, coordinates set, GPS (`position_ok` and `eph_m`; NaN counts as bad), pad altitude, distance, height. It only changes the state. The first `step()` sends `FlyTo`.
 - `step()` in `FLY_TO_PAD`, in this order: Hold lost → timeout → GPS → first `FlyTo` → arrival → progress. The first check must come before anything that can send a command.
 - The target is `(north, east, pad_z_N − approach_height_m)`, recomputed on every step. Its altitude above sea level is `ref_alt_m − pad_z_N + approach_height_m`.
@@ -168,6 +174,7 @@ What the tests leave open:
 colcon build --packages-select landing_core --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo
 colcon test --packages-select landing_core && colcon test-result --verbose
 ```
+
 Expected: 0 failures, with `test_approach` running 15 tests.
 
 - [ ] **Step 5: Commit** as `landing_core: ApproachManager, the GPS leg to the pad`
@@ -177,10 +184,12 @@ Expected: 0 failures, with `test_approach` running 15 tests.
 ### Task 3: `LandingController` and the PX4 messages
 
 **Files:**
+
 - Modify: `ros2_ws/src/landing_offboard/src/landing_controller.hpp`, `landing_controller.cpp`, `px4_io.hpp`, `px4_io.cpp`
 - Test: `ros2_ws/src/landing_offboard/test/test_landing_controller.cpp`, `test_px4_io.cpp` (add tests; leave the existing ones as they are)
 
 **Interfaces:**
+
 - Consumes: everything Task 2 produces.
 - Produces, in namespace `landing_offboard`:
 
@@ -375,7 +384,6 @@ TEST(Controller, ClockResetEndsTheApproachAndSaysSo) {
 ```
 
 - [ ] **Step 3: Build; expect it to fail** on the missing names
-
 - [ ] **Step 4: Implement**
 
 - `onVehicleStatus` has no time argument: use `t_last_call_` as the time of the status. `tick()` runs at 50 Hz, so that is at most 20 ms old.
@@ -391,6 +399,7 @@ colcon build --packages-select landing_core landing_offboard --symlink-install -
 colcon test --packages-select landing_core landing_offboard && colcon test-result --verbose
 git diff --stat   # test files: only additions
 ```
+
 Expected: 0 failures.
 
 - [ ] **Step 6: Commit** as `landing_offboard: approach commands and hand-over in LandingController`
@@ -400,11 +409,13 @@ Expected: 0 failures.
 ### Task 4: The node: service, state topic, parameters
 
 **Files:**
+
 - Modify: `ros2_ws/src/landing_offboard/src/landing_offboard_node.cpp`, `CMakeLists.txt` and `package.xml` (add `std_srvs`)
 - Modify: `ros2_ws/src/landing_bringup/config/landing.yaml`, `ros2_ws/src/landing_bringup/package.xml` (add `std_srvs`)
 - Test: `ros2_ws/src/landing_bringup/test/test_sim_launch.py`
 
 **Interfaces:**
+
 - Consumes: Task 3's `startApproach`, `TickOutput` fields and message builders.
 - Produces:
   - service `/landing/start_approach` (`std_srvs/srv/Trigger`): `success`, and the refusal reason in `message`;
@@ -425,6 +436,7 @@ def part_approach(b):
     check('the refusal is on /landing/approach_state', state == 'OFF: refused: the drone is not armed', repr(state))
     run.stop()
 ```
+
 `part_plain` already compares every parameter in `landing.yaml` with the running node, so the new ones are covered once they are in the file.
 
 - [ ] **Step 2: Run it; expect the `approach` part to fail**
@@ -445,6 +457,7 @@ Run: `colcon test --packages-select landing_bringup --ctest-args -R test_sim_lau
 colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo
 colcon test && colcon test-result --verbose
 ```
+
 Expected: 0 failures.
 
 - [ ] **Step 5: Commit** as `landing_offboard: /landing/start_approach flies to the pad's GPS position`
@@ -454,10 +467,12 @@ Expected: 0 failures.
 ### Task 5: The scenario tools
 
 **Files:**
+
 - Modify in `ros2_ws/src/landing_bringup/scripts/`: `test_pilot.py`, `landing_monitor.py`, `summarize.py`, `run_scenario.py`
 - Test: the four matching files in `ros2_ws/src/landing_bringup/test/`
 
 **Interfaces:**
+
 - Consumes: the service and topic of Task 4.
 - Produces, for the scenario files of Task 6:
 
@@ -472,6 +487,7 @@ pass:                          # new rules
   max_commands_after_takeover: 0
   final_distance_max_m: 2.0    # true horizontal distance to the pad centre at the end
 ```
+
 ```python
 # test_pilot.py
 PilotSequence(takeoff_alt_m, timeout_s=90.0, repeat_s=1.0, approach=False)
@@ -483,6 +499,7 @@ pad_lat_lon(pad_pose, error_ne=(0.0, 0.0))                 # -> (lat_deg, lon_de
 write_params(landing_yaml, sensor_overrides, out, landing_overrides=None)
 why_invalid(run, result, ekf_ok, gusts_done, notes=())
 ```
+
 New in `result.json`: `outcome` can be `no_offboard`; `final_distance_m`; `takeover` (`null`, or `t`, `nav_state`, `commands_after`); `approach` (`null`, or `t`, `h_sensor_m`, `xy_m`, `states`, `end_reason`, `refused`).
 
 - [ ] **Step 1: Write the failing tests**
@@ -605,6 +622,7 @@ def test_which_approach_runs_count(tmp_path):
     # Our node refused every start: that is our failure, so it must count, even though the pilot gave up early.
     assert why_({'states': [], 'refused': ['no good GPS position']}, [], complete=False, outcome='timeout') is None
 ```
+
 Also check that `write_params(LANDING_YAML, {}, out, {'pad_lat_deg': 1.5})` changes only that value of `landing_offboard_node`.
 
 - [ ] **Step 2: Run them; expect failures** on the missing names
@@ -636,22 +654,24 @@ Expected: 0 failures.
 ### Task 6: Scenarios S7a–e, one flight each
 
 **Files:**
+
 - Create in `ros2_ws/src/landing_bringup/config/scenarios/`: the five files below
 - Test: `ros2_ws/src/landing_bringup/test/test_run_scenario.py`
 
 **Interfaces:**
+
 - Consumes: Task 5's scenario keys.
 - Produces: the scenario names below.
 
 All have `pad_pose: "0 0 0.15 0 0 0"`, `takeoff_alt_m: 10.0`, `runs: 5`, `timeout_s: 200`. The drone starts at `"60 0 0 0 0 0"`, except in S7a.
 
-| File | Seed | `approach` | `pass` |
-|---|---|---|---|
-| `s7a_approach` (starts: `"60 0 0 0 0 0"`, `"0 60 0 0 0 1.5708"`, `"-60 0 0 0 0 3.1416"`, `"0 -60 0 0 0 4.7124"`) | 700 | `pad_error_m: [[0, 0]]` | `landed_on_pad`, `touchdown_error_max_m: 0.10` |
-| `s7b_approach_5m_off` | 720 | `[[5, 0], [0, 5], [-5, 0], [0, -5]]` | the same as S7a |
-| `s7c_approach_30m_off` | 740 | `[[30, 0], [0, 30], [-30, 0], [0, -30]]` | `exited`, `min_sensor_height_m: 8.5` |
-| `s7d_approach_take_over` | 760 | `[[0, 0]]`, `watch_s: 40`, `take_over_at_s: [3, 15]` | `no_offboard`, `nav_state_end: 5`, `max_commands_after_takeover: 0` |
-| `s7e_approach_node_kill` | 780 | `[[0, 0]]`, `watch_s: 45`, `kill_node_at_s: [3, 15]` | `no_offboard`, `nav_state_end: 4`, `final_distance_max_m: 2.0`, `min_sensor_height_m: 8.5` |
+| File                                                                                                                       | Seed | `approach`                                               | `pass`                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------- | ---- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `s7a_approach` (starts: `"60 0 0 0 0 0"`, `"0 60 0 0 0 1.5708"`, `"-60 0 0 0 0 3.1416"`, `"0 -60 0 0 0 4.7124"`) | 700  | `pad_error_m: [[0, 0]]`                                  | `landed_on_pad`, `touchdown_error_max_m: 0.10`                                                 |
+| `s7b_approach_5m_off`                                                                                                    | 720  | `[[5, 0], [0, 5], [-5, 0], [0, -5]]`                     | the same as S7a                                                                                    |
+| `s7c_approach_30m_off`                                                                                                   | 740  | `[[30, 0], [0, 30], [-30, 0], [0, -30]]`                 | `exited`, `min_sensor_height_m: 8.5`                                                           |
+| `s7d_approach_take_over`                                                                                                 | 760  | `[[0, 0]]`, `watch_s: 40`, `take_over_at_s: [3, 15]` | `no_offboard`, `nav_state_end: 5`, `max_commands_after_takeover: 0`                          |
+| `s7e_approach_node_kill`                                                                                                 | 780  | `[[0, 0]]`, `watch_s: 45`, `kill_node_at_s: [3, 15]` | `no_offboard`, `nav_state_end: 4`, `final_distance_max_m: 2.0`, `min_sensor_height_m: 8.5` |
 
 - [ ] **Step 1: Write the failing test.** Add the five names to `test_all_scenarios_are_there`. Change `test_shipped_scenario_has_the_planned_number_of_runs`: 5 for the S7 scenarios, still 10 for all others. Add `test_s7_scenarios_are_set_up_as_the_plan_says`, which asserts every `approach` and `pass` value of the table, and that every S7 start is 60 m from the pad.
 - [ ] **Step 2: Run it; expect it to fail** (`python3 -m pytest -q test_run_scenario.py`)
@@ -662,6 +682,7 @@ All have `pad_pose: "0 0 0.15 0 0 0"`, `takeoff_alt_m: 10.0`, `runs: 5`, `timeou
 distrobox enter px4 -- bash -c 'source ros2_ws/env.sh; for s in s7a_approach s7b_approach_5m_off s7c_approach_30m_off \
     s7d_approach_take_over s7e_approach_node_kill s1_nominal; do ros2 run landing_bringup run_scenario.py $s --runs 1 --out sim_runs/gps_try/$s; done'
 ```
+
 Expected: six times `PASS: 1/1 runs passed`. Look at `launch.log` of S7a as well: one `FlyTo`, one state change to `HANDOVER`, then SEARCH.
 
 If a flight fails, use superpowers:systematic-debugging. Do not change a limit to make it pass.
@@ -673,6 +694,7 @@ If a flight fails, use superpowers:systematic-debugging. Do not change a limit t
 ### Task 7: Batch of 55 flights and documentation
 
 **Files:**
+
 - Modify: `sim_runs/README.md`, `ros2_ws/README.md`, `docs/sim/sima-approach-a-worklog.md`
 
 - [ ] **Step 1: Fly 5 runs of each scenario, new and old** (user's decision, 2026-12-23). S7a–e take about 0.7 hours, S1–S5c about 0.5 hours. Ask the user first: the computer must be left alone.
@@ -683,6 +705,7 @@ distrobox enter px4 -- bash -c 'source ros2_ws/env.sh; for s in s7a_approach s7b
     for s in s1_nominal s2_envelope s3_faults s4_gust s5_node_kill s5c_no_6dof; do \
     ros2 run landing_bringup run_scenario.py $s --runs 5 --out sim_runs/gps/$s; done; ros2 run landing_bringup summarize.py sim_runs/gps/*'
 ```
+
 Expected: 11 scenarios `PASS`, 55 of 55 valid runs passed. S1–S5c must not be worse than the table of 2026-12-22 in `sim_runs/README.md`.
 
 The full 10 runs of S1–S5c on the final code are still required before the first real flight (`process.md` §10). Say so in the results.
@@ -697,7 +720,6 @@ The full 10 runs of S1–S5c on the final code are still required before the fir
   - The two checks by hand, written like S5b: a pad outside the geofence, and a take-over with the sticks.
 
 - [ ] **Step 3: Check the documentation by using it:** start the three terminals as the README says, take off, call the service, and watch it land.
-
 - [ ] **Step 4: Commit** as `docs: GPS approach results, how-to and worklog`
 
 ---

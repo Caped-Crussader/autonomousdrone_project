@@ -19,6 +19,8 @@ class Px4:
         self.refuse = dict(refuse or {})
         self.sent = []
         self.approach_started = False
+        self.t_hold, self.settle_s = None, 0.0  # its height stays wrong this long after the take-off
+        self.height_error_m = 1.8
 
     def command(self, t, c):
         self.sent.append((round(t, 2), c))
@@ -40,9 +42,11 @@ def fly(pilot, px4, seconds):
         t += 0.02
         if px4.nav == TAKEOFF:
             px4.z -= 1.5 * 0.02
-            px4.nav = HOLD if -px4.z >= 10.0 else TAKEOFF  # the take-off ends in Hold
+            if -px4.z >= 10.0:  # the take-off ends in Hold
+                px4.nav, px4.t_hold = HOLD, t
         c = pilot.step(t, ready=px4.ready, altitude_m=-px4.z, armed=px4.armed, nav_state=px4.nav,
-                       approach_started=px4.approach_started)
+                       approach_started=px4.approach_started,
+                       height_error_m=0.1 if px4.t_hold and t >= px4.t_hold + px4.settle_s else px4.height_error_m)
         if c:
             px4.command(t, c)
     return t
@@ -102,3 +106,22 @@ def test_approach_is_started_from_hold_instead_of_offboard():
     fly(pilot, px4, 60)
     assert pilot.done and px4.nav == HOLD
     assert [c for _, c in px4.sent] == ['arm', 'takeoff', 'approach', 'approach', 'approach']
+
+
+@pytest.mark.parametrize('wrong_by', [1.8, -1.8, math.nan])  # nan: no true height yet
+def test_the_approach_starts_only_once_px4s_height_is_right(wrong_by):
+    # In SITL, PX4's height can be 2 m wrong when the take-off ends, and the hover can look steady for
+    # seconds before that settles. Started then, the approach begins 2 m too low (S7e: 8.0 m, not 10 m).
+    px4, pilot = Px4(), PilotSequence(10.0, approach=True)
+    px4.settle_s, px4.height_error_m = 5.0, wrong_by
+    fly(pilot, px4, 60)
+    assert pilot.done
+    (started,) = [t for t, c in px4.sent if c == 'approach']
+    assert started == pytest.approx(px4.t_hold + 5.0 + 1.0, abs=0.05)  # right for 1 s without a break
+
+
+def test_it_says_so_if_the_height_never_gets_right():
+    px4, pilot = Px4(), PilotSequence(10.0, approach=True, timeout_s=40.0)
+    px4.settle_s = 100.0
+    fly(pilot, px4, 60)
+    assert pilot.failed == 'settle' and 'approach' not in [c for _, c in px4.sent]

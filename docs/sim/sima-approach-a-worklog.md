@@ -1526,6 +1526,44 @@ rules in `summarize.py`. The new tests failed on the missing names first. Now 10
 
 The whole package has 116 tests, 0 failures.
 
-**Paused here by the user (2026-12-23).** Tasks 6 (scenario files S7a–e, one flight each) and 7 (55 flights, documentation)
-have not been started, and the final review has not been done. **No GPS approach has been flown yet:** Tasks 2–5 are
-covered by unit tests and by starting the real node without PX4. Only PX4's own behaviour was flown (Task 1).
+### Task 6: scenarios S7a–e, first flights
+
+The five scenario files, with the values of the plan's table. The two tests that describe them failed first.
+`landing_bringup`: 126 tests, 0 failures. **These are single flights that show the scenarios work, not the S7 result:**
+that is Task 7 (5 runs each).
+
+| Scenario | Valid flights | Last valid flight |
+|---|---|---|
+| S7a from 60 m away | 3, all passed | on the pad, 3.2 cm from the centre (the others 1.7 and 2.1 cm) |
+| S7b coordinates 5 m wrong | 2, both passed | on the pad, 1.2 cm (the other 3.5 cm) |
+| S7c coordinates 30 m wrong | 3, all passed | gave up after its search, in Hold, never below 9.42 m |
+| S7d Return selected on the way | 2, both passed | PX4 stayed in Return, no command from our node |
+| S7e landing node killed on the way | 3, **1 failed**, see below | PX4 hovered 0.04 m from the pad's centre, never below 9.78 m |
+| S1 normal landing, for comparison | 1, passed | 2.4 cm |
+
+S7a's log shows what the plan asks for: one `FlyTo`, one change to `HANDOVER`, then SEARCH.
+
+**S7e failed at first: lowest height 7.99 m, limit 8.5 m**
+
+- **Cause:** the lowest point was the *start* of the approach. The drone never sank; it climbed from there to 10 m. When the
+  take-off ended, PX4's height was still 1.9 m too high (the known SITL error), so the drone was only 8.0 m up. S7c has the
+  same limit and could have failed the same way. The rule measured the take-off, not the approach.
+- **First fix, discarded:** the test pilot waited for a steady hover (PX4's vertical speed below 0.1 m/s for 1 s). All five
+  scenarios passed with it, but S7a had started at 8.64 m: the hover had looked steady for 3 s while the height was still
+  1.8 m wrong. PX4's own data do not show it.
+- **Fix:** `test_pilot.py --approach` waits until PX4's height agrees with the simulation's true height (0.3 m, for 1 s).
+  Tried first on the recordings of 14 flights: every start would have been at 9.4–10.5 m. S7e, S7c and S7a were then flown
+  with it (starts at 9.4–9.8 m). S7b and S7d have no height rule and were not flown again.
+- The limits, the measurement and the flight code are unchanged.
+
+**Rulings**
+
+1. **The approach starts once PX4's height is right.** The plan starts it as soon as PX4 is in Hold. *Cost if wrong:* S7 no
+   longer covers a start with the 2 m height error. Three valid flights had started with it (S7a at 8.64 m, S7d at 8.22 m,
+   S7e at 7.98 m), and the drone did the right thing in all three.
+
+**For Task 7: the computer was too busy in 6 of the 20 flights,** and those do not count. In Task 12 it was 0 of 120. During
+the first batch the memory ran out (23 `kicad-cli` processes, 3.7 GB, not ours) and the system killed VS Code and the batch
+with it. With 5 runs per scenario, `run_scenario.py` gives up after 8 attempts. Close other programs before the batch.
+
+**Status:** Task 7 (55 flights, documentation) and the final review are still to do.

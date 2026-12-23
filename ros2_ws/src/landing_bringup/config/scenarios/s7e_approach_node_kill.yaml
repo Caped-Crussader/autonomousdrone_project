@@ -1,0 +1,17 @@
+# S7e: the landing node dies (kill -9) on the way to the pad. PX4 must finish the flight and hover there.
+# Keys: see run_scenario.py. Pass rule: docs/superpowers/plans/2026-12-23-gps-approach.md, Task 6.
+pad_pose: "0 0 0.15 0 0 0"
+drone_spawn_pose: "60 0 0 0 0 0"
+takeoff_alt_m: 10.0
+runs: 5
+seed: 780
+timeout_s: 200
+approach:
+  pad_error_m: [[0, 0]]
+  watch_s: 45
+  kill_node_at_s: [3, 15]    # the flight to the pad takes about 20 s
+pass:
+  outcomes: [no_offboard]
+  nav_state_end: 4           # Hold
+  final_distance_max_m: 2.0
+  min_sensor_height_m: 8.5

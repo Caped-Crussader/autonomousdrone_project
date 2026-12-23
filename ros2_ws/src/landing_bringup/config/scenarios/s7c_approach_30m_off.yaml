@@ -1,0 +1,14 @@
+# S7c: the pad's coordinates are 30 m wrong, so the pad is out of view on arrival. The landing node must
+# give up after its search (30 s) and stay at its height.
+# Keys: see run_scenario.py. Pass rule: docs/superpowers/plans/2026-12-23-gps-approach.md, Task 6.
+pad_pose: "0 0 0.15 0 0 0"
+drone_spawn_pose: "60 0 0 0 0 0"
+takeoff_alt_m: 10.0
+runs: 5
+seed: 740
+timeout_s: 200
+approach:
+  pad_error_m: [[30, 0], [0, 30], [-30, 0], [0, -30]]  # north, east
+pass:
+  outcomes: [exited]
+  min_sensor_height_m: 8.5

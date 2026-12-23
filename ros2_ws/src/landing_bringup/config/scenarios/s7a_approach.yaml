@@ -1,0 +1,17 @@
+# S7a: GPS approach from 60 m away, from four sides, then a normal landing.
+# Keys: see run_scenario.py. Pass rule: docs/superpowers/plans/2026-12-23-gps-approach.md, Task 6.
+pad_pose: "0 0 0.15 0 0 0"
+drone_spawn_pose:            # east, north, west, south of the pad; yaw 0, 90, 180, 270 deg
+  - "60 0 0 0 0 0"
+  - "0 60 0 0 0 1.5708"
+  - "-60 0 0 0 0 3.1416"
+  - "0 -60 0 0 0 4.7124"
+takeoff_alt_m: 10.0
+runs: 5
+seed: 700
+timeout_s: 200
+approach:
+  pad_error_m: [[0, 0]]
+pass:
+  outcomes: [landed_on_pad]
+  touchdown_error_max_m: 0.10

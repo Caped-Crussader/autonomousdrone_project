@@ -255,12 +255,15 @@ def test_running_simulators_are_recognised(tmp_path):
 # ---------------------------------------------------------------- the scenarios that ship
 
 def test_all_scenarios_are_there():
-    assert sorted(SCENARIOS) == ['s1_nominal', 's2_envelope', 's3_faults', 's4_gust', 's5_node_kill', 's5c_no_6dof']
+    assert sorted(SCENARIOS) == ['s1_nominal', 's2_envelope', 's3_faults', 's4_gust', 's5_node_kill', 's5c_no_6dof',
+                                 's7a_approach', 's7b_approach_5m_off', 's7c_approach_30m_off',
+                                 's7d_approach_take_over', 's7e_approach_node_kill']
 
 
 @pytest.mark.parametrize('name', sorted(SCENARIOS))
 def test_shipped_scenario_has_the_planned_number_of_runs(name):
-    assert rs.load_scenario(SCENARIOS[name])['runs'] == 10  # process.md section 10
+    # process.md section 10 asks for 10. The GPS approach has 5 by decision of 2026-12-23.
+    assert rs.load_scenario(SCENARIOS[name])['runs'] == (5 if name.startswith('s7') else 10)
 
 
 def test_shipped_scenarios_have_the_pass_rules_of_the_plan():
@@ -288,3 +291,28 @@ def test_shipped_scenarios_are_set_up_as_the_plan_says():
                for g in gusts)
     assert isinstance(s['s5_node_kill']['kill_node_at_s'], list)
     assert s['s5c_no_6dof']['sensor_overrides'] == {'outdoor_scale': 0.4}
+
+
+def test_s7_scenarios_are_set_up_as_the_plan_says():
+    s = {n: rs.load_scenario(p) for n, p in SCENARIOS.items() if n.startswith('s7')}
+    here = {'pad_error_m': [[0, 0]]}
+    on_pad = {'outcomes': ['landed_on_pad'], 'touchdown_error_max_m': 0.10}
+    want = {  # seed, approach, pass
+        's7a_approach': (700, here, on_pad),
+        's7b_approach_5m_off': (720, {'pad_error_m': [[5, 0], [0, 5], [-5, 0], [0, -5]]}, on_pad),
+        's7c_approach_30m_off': (740, {'pad_error_m': [[30, 0], [0, 30], [-30, 0], [0, -30]]},
+                                 {'outcomes': ['exited'], 'min_sensor_height_m': 8.5}),
+        's7d_approach_take_over': (760, {**here, 'watch_s': 40, 'take_over_at_s': [3, 15]},
+                                   {'outcomes': ['no_offboard'], 'nav_state_end': 5, 'max_commands_after_takeover': 0}),
+        's7e_approach_node_kill': (780, {**here, 'watch_s': 45, 'kill_node_at_s': [3, 15]},
+                                   {'outcomes': ['no_offboard'], 'nav_state_end': 4, 'final_distance_max_m': 2.0,
+                                    'min_sensor_height_m': 8.5}),
+    }
+    assert {n: (x['seed'], x['approach'], x['pass']) for n, x in s.items()} == want
+    for x in s.values():
+        assert (x['pad_pose'], x['takeoff_alt_m'], x['timeout_s']) == ('0 0 0.15 0 0 0', 10.0, 200)
+        for pose in x['drone_spawn_pose']:
+            assert math.hypot(*map(float, pose.split()[:2])) == pytest.approx(60.0)
+    yaws = [float(p.split()[5]) for p in s['s7a_approach']['drone_spawn_pose']]
+    assert yaws == pytest.approx([0, math.pi / 2, math.pi, 3 * math.pi / 2], abs=1e-3)
+    assert len({p.split()[0] + ' ' + p.split()[1] for p in s['s7a_approach']['drone_spawn_pose']}) == 4

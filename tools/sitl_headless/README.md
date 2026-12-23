@@ -11,6 +11,7 @@ pipeline: to run the sim, use `start_px4.sh` and `sim.launch.py` (plan Task 11, 
 | `check_step2.py` | Runs the plan Task 9 Step 2 checks (rate, height, signs, altitude sweep) on a `session.sh` run of `fly_pattern.py --pattern step2`. |
 | `pilot_offboard_landing.sh` | The QGC stand-in for plan Task 10 Step 3. It runs `commander takeoff`, then `commander mode offboard`, then waits for the disarm. With `--leave-offboard-at STATE` it instead switches PX4 out of Offboard (Position mode first, then Hold). With `--carry-and-rearm` it moves the landed drone elsewhere and arms it again while still in Offboard: it must stay within 0.15 m (`REARM_MAX_M`). |
 | `check_landing.py` | Reads the bag of a landing run: the `/landing/state` timeline, the touchdown error against ground truth, how far the drone moves if it is armed again, and the estimate's error by height. |
+| `check_reposition.py` | A pilot for `session.sh`: flies each PX4 behaviour that the GPS approach relies on once (fly to a GPS point in Hold, pause, geofence, Offboard from Hold). Our landing node is not involved. |
 | `check_ekf_gaps.py` | Tells from a PX4 flight log whether the computer kept up. If not, PX4 missed sensor samples, and the flight says nothing about the controller. |
 | `test_session.sh` | Checks that `session.sh` refuses run names that could make it delete anything but its own run folder. Takes a second and starts nothing. |
 
@@ -38,6 +39,13 @@ distrobox enter px4 -- env PX4_EXTRA_ENV=PX4_PARAM_MIS_TAKEOFF_ALT=10 "EXTRA_CMD
     tools/sitl_headless/session.sh t10_land "6 4 0 0 0 0" "0 0 0.15 0 0 0"
 distrobox enter px4 -- bash -c 'source ros2_ws/env.sh && python3 tools/sitl_headless/check_landing.py sim_runs/headless/t10_land'
 # same, with PILOT_CMD="$PWD/tools/sitl_headless/pilot_offboard_landing.sh --leave-offboard-at TRACK"
+```
+
+```bash
+# GPS approach plan, Task 1: does PX4 behave as the design assumes? Results in pilot.log
+distrobox enter px4 -- env "PX4_EXTRA_ENV=PX4_PARAM_MIS_TAKEOFF_ALT=10 PX4_PARAM_GF_MAX_HOR_DIST=80" \
+    PILOT_CMD="python3 $PWD/tools/sitl_headless/check_reposition.py" \
+    tools/sitl_headless/session.sh reposition "0 0 0 0 0 0" "20 -20 0.15 0 0 0"
 ```
 
 The arguments are: run name, `DRONE_POSE` and `PAD_POSE` (both as for `start_world.sh`), then

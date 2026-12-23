@@ -80,7 +80,13 @@ After any of these, a new approach needs a new start command.
 
 ## 4. PX4 details that are easy to get wrong
 
-Read from the PX4 v1.17 source. **None of this has been flown yet**, so the first SITL session must confirm it.
+Read from the PX4 v1.17 source, and confirmed in one SITL flight on 2026-12-23 (`tools/sitl_headless/check_reposition.py`):
+
+- **Fly to a point:** 40 m in 15.2 s, top speed 3.18 m/s with a limit of 3, no height change, always in Hold.
+- **Requesting Hold on the way:** still 2.93 m/s 3 s later, so it does not stop the drone. The stop command does: 0.03 m/s after 4 s.
+- **Target outside the geofence:** acknowledged as accepted, and the drone stayed where it was (0.17 m).
+- **Offboard from Hold:** active 0.03 s after the request.
+- **PX4's status:** never more than 0.50 s between two messages.
 
 - **Fly to the pad:** `VEHICLE_CMD_DO_REPOSITION` (192) with `param1` = speed in m/s, `param2` = 1 (required, otherwise PX4 rejects it), `param3` and `param4` = NaN, `param5`/`param6` = latitude/longitude in degrees, and `param7` = altitude above sea level.
 - **Altitude:** `param7 = ref_alt − z_pad + approach_height_m`. `ref_alt` comes from `vehicle_local_position_v1`, and `z_pad` is `padAltitude()` (NED, down is positive). Homing uses the same pad altitude, so both stages agree on the height. Do not use a surveyed GPS altitude: it can be several metres off.

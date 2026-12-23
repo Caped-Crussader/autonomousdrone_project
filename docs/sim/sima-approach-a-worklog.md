@@ -1450,3 +1450,29 @@ How to use it: "Options" in [`ros2_ws/README.md`](../../ros2_ws/README.md). In a
 1. **The photo is git-ignored** (`models/gec_goa_ground/`). It is Bing imagery, and this repo is public. *Cost:* everyone runs the script once, and needs the area in their own QGC cache.
 2. **A separate world.** `kipa_landing` and the scenarios are unchanged, so the Task 12 results still hold. *Cost:* two world files; the test keeps them in step.
 3. **Everything is flat.** Trees and buildings are only in the photo, and nothing but the ground collides. Close to the ground the photo is blurred, because one pixel is 0.29 m. *Cost:* looks only.
+
+---
+
+## GPS approach (plan of 2026-12-23), Tasks 1–7
+
+Plan: [`2026-12-23-gps-approach.md`](../superpowers/plans/2026-12-23-gps-approach.md). Design:
+[`2026-12-23-gps-approach-design.md`](../superpowers/specs/2026-12-23-gps-approach-design.md).
+
+**Decided by the user on 2026-12-23:** 10 runs per scenario before real hardware instead of 20 (`process.md` §10;
+the six old scenario files now say `runs: 10`). The GPS scenarios S7a–e get 5, as an exception. One separate
+reviewer agent checks all the GPS changes at the end.
+
+### Task 1: PX4 does what the design assumes
+
+`tools/sitl_headless/check_reposition.py` flies each assumption once, without our landing node.
+
+| Check | Result |
+|---|---|
+| `fly_to` | PASS: 0.98 m from the target after 15.2 s, top speed 3.18 m/s, height change 0.00 m, always in Hold |
+| `hold_does_not_stop` | PASS: still 2.93 m/s, 3 s after requesting Hold |
+| `pause_stops` | PASS: 0.03 m/s after 4 s, 18.7 m short of the target |
+| `geofence_is_silent` | PASS: command 192 acknowledged with result 0, moved 0.17 m |
+| `offboard_from_hold` | PASS: Offboard after 0.03 s |
+| `status_rate` | PASS: longest gap between two status messages 0.50 s |
+
+The computer kept up (longest estimator cycle 16 ms). No deviations from the plan.

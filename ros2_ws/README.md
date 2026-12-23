@@ -42,6 +42,8 @@ the host. Start them in this order, from the repo root:
 # Terminal 1: Gazebo, with our world (pad + x500). Leave out --gui to run without a window.
 distrobox enter px4
 ros2_ws/src/kipa_sim/scripts/start_world.sh --gui
+# OR (for the ground image)
+ros2_ws/src/kipa_sim/scripts/start_world.sh ros2_ws/src/kipa_sim/worlds/gec_goa.sdf.in --gui
 
 # Terminal 2: PX4, attached to that x500. Wait for "PX4 is ready".
 distrobox enter px4
@@ -88,15 +90,16 @@ $B/px4-commander mode offboard
 
 ### Options
 
-| What | How |
-|---|---|
-| Move the pad or the drone | `start_world.sh "" "PAD_POSE" "DRONE_POSE"`, each `"x y z roll pitch yaw"`. For the pad, z is the top of the board: keep `0.15`, so that it stands on its wheels. **Give the launch the same pad:** `sim.launch.py pad_pose:="PAD_POSE"`. |
-| Inject sensor faults | `sim.launch.py fault_schedule:="3.0 1 0  1.0 2 0.5"`: a DEGRADE (1) at 3 m, then a 0.5 s DROPOUT (2) at 1 m |
-| Different sensor noise | `sim.launch.py seed:=7`. Without a seed, every run repeats the same noise. |
-| Save the sensor data as CSV | `sim.launch.py csv_dir:=/some/dir` |
-| Change a threshold or gain | Edit `ros2_ws/src/landing_bringup/config/landing.yaml` and restart terminal 3. For a single run, use `params_file:=` with a changed copy. |
-| Change how the pad looks | Edit the sizes at the top of `ros2_ws/src/kipa_sim/scripts/make_pad_model.py`, run it, and restart terminal 1. |
-| Change a PX4 param | `PX4_PARAM_<NAME>=<value>` in front of `start_px4.sh`. It stops with an error if PX4 does not accept the value. |
+| What                        | How                                                                                                                                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| See the GEC Goa field instead of a grey floor | Once per computer: `python3 ros2_ws/src/kipa_sim/scripts/make_ground_photo.py`. It builds the ground photo from the map tiles QGC has saved, and says so if some are missing. Then use this in terminal 1: `ros2_ws/src/kipa_sim/scripts/start_world.sh ros2_ws/src/kipa_sim/worlds/gec_goa.sdf.in --gui`. The rest stays the same. |
+| Move the pad or the drone   | `start_world.sh "" "PAD_POSE" "DRONE_POSE"`, each `"x y z roll pitch yaw"`. For the pad, z is the top of the board: keep `0.15`, so that it stands on its wheels. **Give the launch the same pad:** `sim.launch.py pad_pose:="PAD_POSE"`. |
+| Inject sensor faults        | `sim.launch.py fault_schedule:="3.0 1 0  1.0 2 0.5"`: a DEGRADE (1) at 3 m, then a 0.5 s DROPOUT (2) at 1 m                                                                                                                                           |
+| Different sensor noise      | `sim.launch.py seed:=7`. Without a seed, every run repeats the same noise.                                                                                                                                                                            |
+| Save the sensor data as CSV | `sim.launch.py csv_dir:=/some/dir`                                                                                                                                                                                                                    |
+| Change a threshold or gain  | Edit `ros2_ws/src/landing_bringup/config/landing.yaml` and restart terminal 3. For a single run, use `params_file:=` with a changed copy.                                                                                                           |
+| Change how the pad looks    | Edit the sizes at the top of `ros2_ws/src/kipa_sim/scripts/make_pad_model.py`, run it, and restart terminal 1.                                                                                                                                        |
+| Change a PX4 param          | `PX4_PARAM_<NAME>=<value>` in front of `start_px4.sh`. It stops with an error if PX4 does not accept the value.                                                                                                                                     |
 
 `start_px4.sh` runs PX4 in a new folder, `sim_runs/px4/<date>/`, which git ignores. Your PX4 tree and the
 params you use with a plain `make px4_sitl` stay as they are. A param you change in QGC therefore lasts
@@ -105,17 +108,17 @@ be deleted at any time.
 
 ### If something is wrong
 
-| Symptom | Cause |
-|---|---|
-| Terminal 2: `no Gazebo world with x500_0 is running` | Start terminal 1 first. |
-| QGC: `No suitable fusermount binary found` | That terminal is inside the distrobox. Start QGC from a host terminal. |
-| QGC refuses Offboard, or drops out of it at once | Terminal 3 is not running, or its landing node has stopped. Look there for `FATAL`, for example a misspelt key in `landing.yaml`. |
-| Terminal 3: the agent stops with `bind error … port: 8888` | Another `MicroXRCEAgent` is already running. PX4 uses that one, so you can carry on. |
-| Terminal 3, after Ctrl-C: `[ERROR] [MicroXRCEAgent-4]: process has died … exit code -2` | Normal: that is how the agent reacts to Ctrl-C. |
-| The drone sinks too fast, or bounces between RECOVER and HOMING just above the pad | Probably an overloaded computer: PX4 then misses sensor samples. In the distrobox, check the flight log with `python3 tools/sitl_headless/check_ekf_gaps.py sim_runs/px4/<date>/log/*/*.ulg`, and don't build or run other heavy jobs while the sim flies. |
-| `state -> SEARCH`, then `EXIT` after 30 s | The sensor cannot see the pad. From the normal start, 7 m to the side, hover between about 5 and 15 m: higher is out of the homing beacon's range, lower is outside the field of view. |
-| The drone lands beside the pad | `pad_pose` differs between terminals 1 and 3. |
-| `state -> COMMIT`, then `state -> RECOVER`, and it climbs again | Something pushed it more than 10 cm off the pad centre in the final descent, so it tries again (`commit_abort_exy_m` in `landing.yaml`). |
+| Symptom                                                                                    | Cause                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Terminal 2: `no Gazebo world with x500_0 is running`                                     | Start terminal 1 first.                                                                                                                                                                                                                                      |
+| QGC: `No suitable fusermount binary found`                                               | That terminal is inside the distrobox. Start QGC from a host terminal.                                                                                                                                                                                       |
+| QGC refuses Offboard, or drops out of it at once                                           | Terminal 3 is not running, or its landing node has stopped. Look there for `FATAL`, for example a misspelt key in `landing.yaml`.                                                                                                                        |
+| Terminal 3: the agent stops with `bind error … port: 8888`                              | Another `MicroXRCEAgent` is already running. PX4 uses that one, so you can carry on.                                                                                                                                                                       |
+| Terminal 3, after Ctrl-C: `[ERROR] [MicroXRCEAgent-4]: process has died … exit code -2` | Normal: that is how the agent reacts to Ctrl-C.                                                                                                                                                                                                              |
+| The drone sinks too fast, or bounces between RECOVER and HOMING just above the pad         | Probably an overloaded computer: PX4 then misses sensor samples. In the distrobox, check the flight log with `python3 tools/sitl_headless/check_ekf_gaps.py sim_runs/px4/<date>/log/*/*.ulg`, and don't build or run other heavy jobs while the sim flies. |
+| `state -> SEARCH`, then `EXIT` after 30 s                                              | The sensor cannot see the pad. From the normal start, 7 m to the side, hover between about 5 and 15 m: higher is out of the homing beacon's range, lower is outside the field of view.                                                                       |
+| The drone lands beside the pad                                                             | `pad_pose` differs between terminals 1 and 3.                                                                                                                                                                                                              |
+| `state -> COMMIT`, then `state -> RECOVER`, and it climbs again                        | Something pushed it more than 10 cm off the pad centre in the final descent, so it tries again (`commit_abort_exy_m` in `landing.yaml`).                                                                                                                 |
 
 ## Automatic landing scenarios
 
@@ -134,14 +137,14 @@ It starts and stops everything itself (Gazebo, PX4, the launch file, the recordi
 first. Leave the computer alone while it flies: a run in which PX4 missed sensor samples does not count and
 is flown again.
 
-| Scenario | What happens | Passes if |
-|---|---|---|
-| `s1_nominal` | Normal landing, four headings | On the pad, less than 10 cm from the centre |
-| `s2_envelope` | Starts 12 m up and 9 m to the side | On the pad |
-| `s3_faults` | The sensor fails at 3.0, 1.0 and 0.4 m | Stops descending at once; lands on the pad or gives up cleanly |
-| `s4_gust` | 8 N sideways for 2 s in TRACK, and again when COMMIT starts | On the pad |
-| `s5_node_kill` | The landing node is killed at a random moment | PX4 is in Hold within 1 s, no crash |
-| `s5c_no_6dof` | 6DOF never locks | Gives up, and never goes below 4.7 m |
+| Scenario         | What happens                                                | Passes if                                                      |
+| ---------------- | ----------------------------------------------------------- | -------------------------------------------------------------- |
+| `s1_nominal`   | Normal landing, four headings                               | On the pad, less than 10 cm from the centre                    |
+| `s2_envelope`  | Starts 12 m up and 9 m to the side                          | On the pad                                                     |
+| `s3_faults`    | The sensor fails at 3.0, 1.0 and 0.4 m                      | Stops descending at once; lands on the pad or gives up cleanly |
+| `s4_gust`      | 8 N sideways for 2 s in TRACK, and again when COMMIT starts | On the pad                                                     |
+| `s5_node_kill` | The landing node is killed at a random moment               | PX4 is in Hold within 1 s, no crash                            |
+| `s5c_no_6dof`  | 6DOF never locks                                            | Gives up, and never goes below 4.7 m                           |
 
 - **Results:** `sim_runs/<scenario>/run_NN/` holds `result.json` (what happened), `run.json` (what was
   planned), a rosbag, the PX4 flight log and all program logs. Git ignores them. Nothing is overwritten:
@@ -160,16 +163,15 @@ test yet; please note the result in `sim_runs/README.md`.
    ```bash
    PX4_PARAM_COM_RCL_EXCEPT=0 ros2_ws/src/landing_bringup/scripts/start_px4.sh
    ```
-
 2. In QGC, switch on the **virtual joystick** (Application Settings → Fly View; in older
    versions → General). Two sticks appear in the Fly view.
 3. Take off to 10 m, change to Offboard, and wait for `state -> TRACK` in terminal 3. Then:
 
-| Part | Do this in TRACK | Expected |
-|---|---|---|
-| RC loss | Switch the virtual joystick off | Terminal 3: `state -> IDLE`. PX4 holds for 5 s, then changes to Return. |
-| Stick override | Push a stick far to one side | PX4 changes to Position mode at once, and you fly. Terminal 3: `state -> IDLE`. |
-| Mode switch | Change to Position, move away a little, change back to Offboard | `state -> IDLE`, then `state -> SEARCH`, and it lands on the pad. |
+| Part           | Do this in TRACK                                                | Expected                                                                          |
+| -------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| RC loss        | Switch the virtual joystick off                                 | Terminal 3: `state -> IDLE`. PX4 holds for 5 s, then changes to Return.         |
+| Stick override | Push a stick far to one side                                    | PX4 changes to Position mode at once, and you fly. Terminal 3: `state -> IDLE`. |
+| Mode switch    | Change to Position, move away a little, change back to Offboard | `state -> IDLE`, then `state -> SEARCH`, and it lands on the pad.             |
 
 ## Test
 

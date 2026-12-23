@@ -23,3 +23,6 @@ ros2_ws/build/
 ros2_ws/install/
 ros2_ws/log/
 sim_runs/
+
+# Bing satellite photo of the gec_goa world; built locally by kipa_sim/scripts/make_ground_photo.py
+/ros2_ws/src/kipa_sim/models/gec_goa_ground/

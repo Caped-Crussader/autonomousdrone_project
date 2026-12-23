@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  gec_goa world template: kipa_landing with a satellite photo of the GEC Goa field on the ground,
+  to scale and north up, and a sky. Only the looks differ; test_world_assets.py checks that.
+  How to start it: "Options" in ros2_ws/README.md.
+  The photo is not in git: run scripts/make_ground_photo.py once to build it.
+  Like kipa_landing, it declares NO world-level plugin element (see the note there).
+-->
+<sdf version="1.9">
+  <world name="gec_goa">
+    <physics type="ode">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>250</real_time_update_rate>
+    </physics>
+    <gravity>0 0 -9.8</gravity>
+    <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
+    <atmosphere type="adiabatic"/>
+    <scene>
+      <grid>false</grid>
+      <ambient>0.4 0.4 0.4 1</ambient>
+      <background>0.7 0.7 0.7 1</background>
+      <shadows>true</shadows>
+      <sky/>
+    </scene>
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>1 1</size>
+            </plane>
+          </geometry>
+          <surface>
+            <friction>
+              <ode/>
+            </friction>
+            <bounce/>
+            <contact/>
+          </surface>
+        </collision>
+        <!-- SIDE_M in scripts/make_ground_photo.py = this size. -->
+        <visual name="photo">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>1180 1180</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+            <specular>0 0 0 1</specular>
+            <pbr>
+              <metal>
+                <albedo_map>model://gec_goa_ground/ground.jpg</albedo_map>
+                <roughness>1.0</roughness>
+                <metalness>0.0</metalness>
+              </metal>
+            </pbr>
+          </material>
+        </visual>
+        <pose>0 0 0 0 -0 0</pose>
+        <inertial>
+          <pose>0 0 0 0 -0 0</pose>
+          <mass>1</mass>
+          <inertia>
+            <ixx>1</ixx>
+            <ixy>0</ixy>
+            <ixz>0</ixz>
+            <iyy>1</iyy>
+            <iyz>0</iyz>
+            <izz>1</izz>
+          </inertia>
+        </inertial>
+        <enable_wind>false</enable_wind>
+      </link>
+      <pose>0 0 0 0 -0 0</pose>
+      <self_collide>false</self_collide>
+    </model>
+    <!-- Kipa landing pad (static). pad_link origin = top-surface centre. -->
+    <include>
+      <uri>model://kipa_pad</uri>
+      <name>landing_pad</name>
+      <pose>@PAD_POSE@</pose>
+    </include>
+    <!-- The drone PX4 attaches to (PX4_GZ_MODEL_NAME=x500_0). The odometry publisher gives
+         ~250 Hz ground truth on /model/x500_0/odometry (the model frame's absolute world pose,
+         not spawn-relative; base_link is 0.24 m above the model frame);
+         the stock /world/<w>/pose/info is only ~49 Hz. -->
+    <include>
+      <uri>model://x500</uri>
+      <name>x500_0</name>
+      <pose>@DRONE_POSE@</pose>
+      <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+        <odom_publish_frequency>250</odom_publish_frequency>
+        <dimensions>3</dimensions>
+      </plugin>
+    </include>
+    <light name="sunUTC" type="directional">
+      <pose>0 0 500 0 -0 0</pose>
+      <cast_shadows>true</cast_shadows>
+      <intensity>1</intensity>
+      <direction>0.001 0.625 -0.78</direction>
+      <diffuse>0.904 0.904 0.904 1</diffuse>
+      <specular>0.271 0.271 0.271 1</specular>
+      <attenuation>
+        <range>2000</range>
+        <linear>0</linear>
+        <constant>1</constant>
+        <quadratic>0</quadratic>
+      </attenuation>
+      <spot>
+        <inner_angle>0</inner_angle>
+        <outer_angle>0</outer_angle>
+        <falloff>0</falloff>
+      </spot>
+    </light>
+    <spherical_coordinates>
+      <surface_model>EARTH_WGS84</surface_model>
+      <world_frame_orientation>ENU</world_frame_orientation>
+      <latitude_deg>15.42734419</latitude_deg>
+      <longitude_deg>73.9815321</longitude_deg>
+      <elevation>121</elevation>
+    </spherical_coordinates>
+  </world>
+</sdf>

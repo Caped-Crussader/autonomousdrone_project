@@ -105,6 +105,28 @@ if w is not None:
     pad = [i for i in w.findall("./include") if i.findtext("name") == "landing_pad"]
     check(len(pad) == 1 and pad[0].findtext("uri") == "model://kipa_pad", "landing_pad include missing")
 
+# gec_goa: kipa_landing with other looks. Everything that affects the flight must stay the same.
+def physics_only(text):
+    root = ET.fromstring(re.sub(r"@\w+@", "0 0 0 0 0 0", text))
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if child.tag in ("scene", "visual"):
+                parent.remove(child)
+    root.find("./world").set("name", "")
+    return ET.canonicalize(ET.tostring(root, encoding="unicode"), strip_text=True)
+
+
+goa_txt = (PKG / "worlds" / "gec_goa.sdf.in").read_text()
+check(physics_only(goa_txt) == physics_only(world_txt), "gec_goa differs from kipa_landing in more than its looks")
+check(ET.fromstring(re.sub(r"@\w+@", "0 0 0 0 0 0", goa_txt)).find("./world").get("name") == "gec_goa",
+      "the world in gec_goa.sdf.in must be named gec_goa")
+photo = (PKG / "scripts" / "make_ground_photo.py").read_text()
+side = re.search(r"^SIDE_M = (\d+)", photo, re.M).group(1)
+check(f"<size>{side} {side}</size>" in goa_txt, f"gec_goa's photo must be {side} x {side} m, as make_ground_photo.py builds it")
+origin = re.search(r"^LAT, LON = ([\d.]+), ([\d.]+)", photo, re.M).groups()
+check(origin == (w.findtext("./spherical_coordinates/latitude_deg"), w.findtext("./spherical_coordinates/longitude_deg")),
+      "make_ground_photo.py is not centred on the world's origin")
+
 if failures:
     print("FAIL:\n  " + "\n  ".join(failures))
     sys.exit(1)

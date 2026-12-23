@@ -1421,3 +1421,32 @@ Behind the numbers:
 10. **The pilot switches to Offboard 0.5 m below the take-off altitude, while still climbing,** as the plan says. It goes by PX4's height, which is still settling then: the true start was 7.8–9.4 m instead of about 9.5 m in S1, and 9.7–11.5 m in S2. *Cost:* S2 starts a little inside the edge of the envelope.
 11. **The plan's text is unchanged.** Rulings 3, 4, 7 and 8 differ from its wording. *Cost:* until it is synced, read it together with this list.
 12. **The final review is a self-review.** Claude Code allows subagents only if you ask for them. *Cost:* weaker than a fresh pair of eyes.
+
+---
+
+## The `gec_goa` world: the real field on the ground (2026-12-23)
+
+Asked for: the area shown in QGC as the Gazebo ground, instead of plain grey. First with trees, buildings and
+elevation, then reduced to "just put the image on the ground to scale".
+
+**What was built**
+
+| File | What it does |
+|---|---|
+| `kipa_sim/worlds/gec_goa.sdf.in` | `kipa_landing` with the photo on the ground (1180 × 1180 m, north up, centred on home) and a sky. Physics, pad, drone and GPS origin are the same. |
+| `kipa_sim/scripts/make_ground_photo.py` | Builds the photo (0.29 m per pixel, 2.9 MB) from the zoom-19 tiles in QGC's map cache. It only reads the cache. |
+| `kipa_sim/test/test_world_assets.py` | Three new checks: `gec_goa` differs from `kipa_landing` only in its looks, and the photo's size and centre match the script. |
+
+How to use it: "Options" in [`ros2_ws/README.md`](../../ros2_ws/README.md). In a scenario file: `world: gec_goa`.
+
+**Checks**
+
+- **Scale and orientation:** rendered from 600 m up, with markers at the GPS corners of the geofence in `gecgoatest1.plan`. They lie on the same spots as in QGC's map. The tree south-west of home is 73 m away in both.
+- **Tests:** `kipa_sim` 57 tests, 0 failures. With a changed physics step in `gec_goa`, the new check fails, as it should.
+- **Flight:** one S1 landing in `gec_goa` with the Gazebo window open: `landed_on_pad`, 1.1 cm, longest estimator gap 16 ms. One flight shows that the world works; it is not a new S1 result.
+
+**Rulings**
+
+1. **The photo is git-ignored** (`models/gec_goa_ground/`). It is Bing imagery, and this repo is public. *Cost:* everyone runs the script once, and needs the area in their own QGC cache.
+2. **A separate world.** `kipa_landing` and the scenarios are unchanged, so the Task 12 results still hold. *Cost:* two world files; the test keeps them in step.
+3. **Everything is flat.** Trees and buildings are only in the photo, and nothing but the ground collides. Close to the ground the photo is blurred, because one pixel is 0.29 m. *Cost:* looks only.

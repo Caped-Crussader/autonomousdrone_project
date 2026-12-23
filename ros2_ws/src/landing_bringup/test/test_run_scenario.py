@@ -141,6 +141,58 @@ def test_a_node_that_was_not_killed_in_flight_is_invalid(tmp_path):
     assert why(s, result={**LANDED, 'outcome': 'offboard_lost', 'offboard_loss': {'state': 'TRACK'}}) is None
 
 
+# ---------------------------------------------------------------- GPS approach
+
+def test_pad_lat_lon_is_what_a_gps_receiver_on_the_pad_would_show():
+    # Gazebo places GPS on the WGS84 ellipsoid: at this latitude 100 m is 0.00090373 deg north, 0.00093167 deg east.
+    lat0, lon0 = rs.pad_lat_lon('0 0 0.15 0 0 0')
+    world = open(os.path.join(PKG, '..', 'kipa_sim', 'worlds', 'kipa_landing.sdf.in')).read()
+    assert (lat0, lon0) == tuple(float(world.split(f'<{k}>')[1].split('<')[0]) for k in ('latitude_deg', 'longitude_deg'))
+    lat, lon = rs.pad_lat_lon('100 0 0.15 0 0 0', (100.0, 0.0))  # Gazebo x is east
+    assert lat - lat0 == pytest.approx(0.00090373, abs=1e-8) and lon - lon0 == pytest.approx(0.00093167, abs=1e-8)
+
+
+def test_approach_runs_get_coordinates_and_times(tmp_path):
+    s = scenario(tmp_path, approach={'pad_error_m': [[5, 0], [0, -5]], 'watch_s': 40, 'take_over_at_s': [3, 15]})
+    a, b = (rs.plan_run(s, i, i)['approach'] for i in range(2))
+    assert a['pad_lat_deg'] > 15.42734419 and b['pad_lon_deg'] < 73.9815321
+    assert 3 <= a['take_over_at_s'] <= 15 and a['kill_node_at_s'] is None and a['watch_s'] == 40
+    assert rs.plan_run(scenario(tmp_path), 0, 0)['approach'] is None
+
+
+@pytest.mark.parametrize('bad, word', [
+    ({'pad_eror_m': [[0, 0]]}, 'pad_eror_m'), ({'pad_error_m': [5, 0]}, 'pad_error_m'),
+    ({'pad_error_m': [[0, 0]], 'take_over_at_s': 5}, 'watch_s'),
+])
+def test_a_mistake_in_the_approach_is_refused(tmp_path, bad, word):
+    with pytest.raises(ValueError, match=word):
+        scenario(tmp_path, approach=bad)
+
+
+def test_which_approach_runs_count(tmp_path):
+    s = scenario(tmp_path, approach={'pad_error_m': [[0, 0]], 'watch_s': 40, 'take_over_at_s': 5})
+    run, started = rs.plan_run(s, 0, 0), {'states': ['FLY_TO_PAD'], 'refused': []}
+    base = {**LANDED, 'outcome': 'no_offboard', 'engaged': None}
+
+    def why_(a, notes, **kw):
+        return rs.why_invalid(run, {**base, 'approach': a, **kw}, True, 0, notes)
+
+    assert why_(started, [{'what': 'take over'}]) is None
+    assert 'take over' in why_(started, [])
+    assert 'never started' in why_(None, [])
+    # Our node refused every start: that is our failure, so it must count, even though the pilot gave up early.
+    assert why_({'states': [], 'refused': ['no good GPS position']}, [], complete=False, outcome='timeout') is None
+
+
+def test_the_pad_position_goes_to_the_landing_node_only(tmp_path):
+    out = tmp_path / 'params.yaml'
+    rs.write_params(LANDING_YAML, {}, str(out), {'pad_lat_deg': 1.5})
+    with open(LANDING_YAML) as f:
+        want = yaml.safe_load(f)
+    want['landing_offboard_node']['ros__parameters']['pad_lat_deg'] = 1.5
+    assert yaml.safe_load(out.read_text()) == want
+
+
 # ---------------------------------------------------------------- events
 
 def test_event_schedule_counts_from_the_state_it_names():

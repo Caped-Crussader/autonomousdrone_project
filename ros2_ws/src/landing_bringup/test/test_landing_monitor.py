@@ -350,3 +350,74 @@ def test_no_setpoints_before_offboard_is_normal():
     f.r.on_status(0.0, HOLD, True)
     f.run(20.0)
     assert not f.r.finished and f.r.result()['offboard_loss'] is None
+
+
+# ---------------------------------------------------------------- GPS approach (S7)
+
+def climb_and_approach(**kw):
+    f = Flight(**kw)
+    f.r.on_status(f.t, HOLD, True)
+    f.h, f.xy = 10.0, (60.0, 0.0)
+    f.run(0.2)
+    f.r.on_approach(f.t, 'FLY_TO_PAD')
+    return f.run(1.0)
+
+
+def test_a_landing_after_an_approach_is_a_landing():
+    f = climb_and_approach()
+    f.r.on_approach(f.t, 'HANDOVER')
+    f.r.on_status(f.t, OFFBOARD, True)
+    f.r.on_approach(f.t, 'OFF: handed over to Offboard')
+    f.state('SEARCH').land_at(0.02, 0.0).run(2.0)
+    r = f.r.result()
+    assert r['outcome'] == 'landed_on_pad' and r['takeover'] is None
+    assert r['approach']['states'] == ['FLY_TO_PAD', 'HANDOVER', 'OFF']
+
+
+def test_commands_after_a_take_over_are_counted():
+    f = climb_and_approach(watch_s=5.0)
+    f.r.on_command(f.t)            # before the take-over: fine
+    f.r.on_status(f.t, 5, True)
+    f.run(0.5)
+    f.r.on_command(f.t)
+    f.run(10.0)
+    r = f.r.result()
+    assert f.r.finished and r['outcome'] == 'no_offboard'
+    assert r['takeover']['nav_state'] == 5 and r['takeover']['commands_after'] == 1
+
+
+def test_an_approach_that_ends_without_offboard_ends_the_watch():
+    f = climb_and_approach()
+    f.r.on_approach(f.t, 'OFF: timeout')
+    f.run(6.0)
+    r = f.r.result()
+    assert f.r.finished and r['outcome'] == 'no_offboard' and r['approach']['end_reason'] == 'timeout'
+    assert r['final_distance_m'] == pytest.approx(60.0) and r['min_sensor_height_m'] == pytest.approx(10.0)
+
+
+def test_only_refused_starts_are_reported_but_are_no_approach():
+    f = Flight()
+    f.r.on_approach(f.t, 'OFF: refused: PX4 is not in Hold')
+    f.run(1.0)
+    a = f.r.result()['approach']
+    assert a['refused'] == ['PX4 is not in Hold'] and a['states'] == [] and f.r.result()['outcome'] == 'timeout'
+
+
+def test_a_return_that_lands_is_still_no_offboard():
+    # S7d: PX4 may already be back home and on the ground. That is no landing of ours.
+    f = climb_and_approach(watch_s=40.0)
+    f.r.on_status(f.t, 5, True)
+    f.run(9.9, climb=-1.0)
+    f.r.on_landed(f.t, True)
+    f.run(0.1)
+    f.r.on_status(f.t, HOLD, False)  # what PX4 says after the landing does not count any more
+    r = f.r.result()
+    assert f.r.finished and r['outcome'] == 'no_offboard' and r['nav_state_end'] == 5
+    assert r['touchdown_error_m'] is None
+
+
+def test_an_approach_that_is_expected_to_fail_but_engages_is_judged_as_a_landing():
+    f = climb_and_approach(watch_s=5.0)
+    f.r.on_status(f.t, OFFBOARD, True)
+    f.state('SEARCH').run(10.0)
+    assert not f.r.finished and f.r.result()['outcome'] == 'timeout'

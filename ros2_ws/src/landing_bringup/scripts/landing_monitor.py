@@ -2,14 +2,18 @@
 """landing_monitor.py — watches one landing and writes what happened to result.json (plan Task 12).
 
     ros2 run landing_bringup landing_monitor.py --out result.json [--pad-pose "x y z r p y"]
-        [--fault-schedule "3.0 1 0  1.0 2 0.5"] [--timeout-s 200] [--on-pad-limit-m 0.18]
+        [--fault-schedule "3.0 1 0  1.0 2 0.5"] [--timeout-s 200] [--on-pad-limit-m 0.18] [--watch-s 40]
 
 Start it before take-off, next to the running sim. It ends by itself after the landing, after an
 EXIT, after the landing node has died, or at the timeout. It judges nothing: summarize.py
 compares result.json with the scenario's pass rule. All times are sim time.
 
+After a GPS approach that did not lead to Offboard, it ends 5 s after the approach ended, or, with
+--watch-s, that long after the approach started. It also ends when the drone lands without Offboard.
+
 result.json:
-  outcome            landed_on_pad | landed_off_pad | exited | offboard_lost | timeout
+  outcome            landed_on_pad | landed_off_pad | exited | offboard_lost | timeout | no_offboard
+                     (no_offboard: an approach was started, but PX4 never went to Offboard)
   touchdown_error_m  base_link to pad centre, horizontal, at the first `landed` after the flight
   states_visited     every /landing/state in order; `timeline` adds time, height and distance
   duration_s         from Offboard engaged to `landed` (or to the end of the watch)
@@ -20,14 +24,21 @@ result.json:
       descent_resumed     a later setpoint during the fault commanded a descent again
       descent_m           largest true loss of altitude during the fault
       duration_s, ended_by   until the fault cleared, or until COMMIT / IDLE, or the end
-  min_sensor_height_m  true sensor height above the pad top, from Offboard engaged to the end
+  min_sensor_height_m  true sensor height above the pad top, from Offboard engaged (or from the start
+                     of the approach) to the end
   engaged            time, sensor height and distance to the pad when Offboard was engaged
   offboard_loss      the setpoints stopped for good while PX4 was in Offboard: the FSM state and
                      height then, hold_after_s (to PX4's Hold; null: never), height_lost_m
+  approach           null, or the GPS approach: time, sensor height and distance to the pad at its
+                     start, states, end_reason, and refused: the reasons of all refused starts
+  takeover           null, or the first PX4 mode other than Hold during the approach: t, nav_state,
+                     and commands_after: PX4 commands seen from 0.1 s later on (they are ours)
+  final_distance_m   true horizontal distance to the pad centre at the end
   crashed            tilt above 60 deg, or a touch-down faster than 1 m/s
   nav_state_end, armed_end, max_tilt_deg, touch_speed_m_s, rtf (sim time / wall time)
 
-While it runs it prints one line `EVENT {json}` per state change, for run_scenario.py.
+While it runs it prints one line `EVENT {json}` per state change (landing and approach), for
+run_scenario.py.
 """
 import argparse
 import collections
@@ -48,6 +59,8 @@ SKID_REACH_M = 0.187       # base_link to the skid corners
 ON_PAD_LIMIT_M = 0.18      # < PAD_HALF_M - SKID_REACH_M: skids fully on the board at any yaw
 
 EXIT_WATCH_S = 5.0         # after EXIT: does it keep its height?
+NO_OFFBOARD_WATCH_S = 5.0  # after an approach that ended without Offboard
+TAKEOVER_GRACE_S = 0.1     # our node needs PX4's next status message to notice a take-over
 LOSS_WATCH_S = 8.0         # after the last setpoint: does PX4 hold?
 LANDED_WATCH_S = 10.0      # after `landed`: at most this long until PX4 has disarmed
 STREAM_GAP_S = 0.2         # setpoints come every 0.02 s
@@ -58,11 +71,12 @@ CRASH_SPEED_M_S = 1.0
 class LandingRecorder:
     """ROS-free. Feed it every message with its sim time; `finished` says when to stop."""
 
-    def __init__(self, pad_xyz, timeout_s, schedule=(), on_pad_limit_m=ON_PAD_LIMIT_M):
+    def __init__(self, pad_xyz, timeout_s, schedule=(), on_pad_limit_m=ON_PAD_LIMIT_M, watch_s=None):
         self.pad = tuple(pad_xyz)
         self.timeout_s = timeout_s
         self.schedule = [(float(h), int(k)) for h, k in schedule]
         self.on_pad_limit_m = on_pad_limit_m
+        self.watch_s = watch_s
         self.finished = False
         self.t0 = self.t = None
         self.base = self.h = None        # true base_link position; sensor height above the pad top
@@ -79,6 +93,9 @@ class LandingRecorder:
         self.faults, self.fault, self.fault_active = [], None, False
         self.t_setpoint = self.at_setpoint = None  # the last setpoint; (sensor height, base z) at that time
         self.loss = None
+        self.approach = None             # as in result.json; t is None until one has started
+        self.t_approach_end = self.takeover = None
+        self.offboard_seen = False
 
     # ---- inputs
     def on_pad(self, t, xyz):
@@ -94,7 +111,7 @@ class LandingRecorder:
         self.h = xyz[2] + (BASE_IN_MODEL_M - SENSOR_BELOW_BASE_M) * up[2] - self.pad[2]
         self.max_tilt = max(self.max_tilt, math.degrees(math.acos(max(-1.0, min(1.0, up[2])))))
         self._contact()
-        if self.engaged and self.t_touch is None:
+        if (self.engaged or self._approached()) and self.t_touch is None:
             self.min_h = self.h if self.min_h is None else min(self.min_h, self.h)
         if self.fault:
             self.fault['top'] = max(self.fault['top'], self.base[2])
@@ -111,6 +128,29 @@ class LandingRecorder:
             self.t_exit = t
         if state in ('COMMIT', 'IDLE'):
             self._end_fault(t, state)
+
+    def on_approach(self, t, text):
+        """A message of /landing/approach_state. Returns the event to print, or None."""
+        state, _, reason = text.partition(': ')
+        if state == 'OFF' and not reason and not self._approached():
+            return None  # start-up
+        if self.approach is None:
+            self.approach = {'t': None, 'h_sensor_m': None, 'xy_m': None, 'states': [], 'end_reason': None,
+                             'refused': []}
+        a = self.approach
+        if reason.startswith('refused: '):
+            a['refused'].append(reason[len('refused: '):])
+            return None
+        if a['t'] is None:
+            a.update(t=t, h_sensor_m=self.h, xy_m=self._xy())
+        a['states'].append(state)
+        if state == 'OFF':
+            a['end_reason'], self.t_approach_end = reason, t
+        return {'t': t, 'state': state, 'h_sensor_m': self.h, 'xy_m': self._xy()}
+
+    def on_command(self, t):
+        if self.takeover and t > self.takeover['t'] + TAKEOVER_GRACE_S:
+            self.takeover['commands_after'] += 1
 
     def on_fault(self, t, active):
         started = active and not self.fault_active
@@ -134,9 +174,14 @@ class LandingRecorder:
                 self.fault['descent_resumed'] = True
 
     def on_status(self, t, nav_state, armed):
+        if self.finished:
+            return  # e.g. the mode PX4 changes to after a landing
         if (nav_state, armed) != (self.nav, self.armed):
             self.nav_log.append([t, nav_state, armed])
         self.nav, self.armed = nav_state, armed
+        self.offboard_seen = self.offboard_seen or nav_state == NAV_OFFBOARD
+        if self._no_offboard() and not self.takeover and nav_state != NAV_HOLD:
+            self.takeover = {'t': t, 'nav_state': nav_state, 'commands_after': 0}
         if self.loss and nav_state == NAV_HOLD and self.loss['hold_after_s'] is None:
             self.loss['hold_after_s'] = t - self.loss['t']
 
@@ -146,6 +191,12 @@ class LandingRecorder:
             self.t_touch, self.error = t, self._xy()
 
     # ---- helpers
+    def _approached(self):
+        return self.approach is not None and self.approach['t'] is not None
+
+    def _no_offboard(self):
+        return self._approached() and not self.offboard_seen
+
     def _xy(self):
         return math.hypot(self.base[0] - self.pad[0], self.base[1] - self.pad[1]) if self.base else None
 
@@ -179,7 +230,13 @@ class LandingRecorder:
 
     def _check_finished(self):
         t = self.t
-        if self.t_touch is not None:
+        if self._no_offboard():
+            if self.watch_s is not None:
+                done = t > self.approach['t'] + self.watch_s
+            else:
+                done = self.t_approach_end is not None and t > self.t_approach_end + NO_OFFBOARD_WATCH_S
+            done = done or self.t_touch is not None
+        elif self.t_touch is not None:
             done = t > self.t_touch + (1.0 if not self.armed else LANDED_WATCH_S)
         elif self.loss:
             done = t > self.loss['t'] + LOSS_WATCH_S
@@ -191,6 +248,8 @@ class LandingRecorder:
     def result(self):
         if self.loss and self.t > self.loss['t'] + 1.0:
             outcome = 'offboard_lost'
+        elif self._no_offboard():
+            outcome = 'no_offboard'  # also if PX4 has landed it somewhere
         elif self.t_touch is not None:
             outcome = 'landed_on_pad' if self.error < self.on_pad_limit_m else 'landed_off_pad'
         else:
@@ -202,12 +261,15 @@ class LandingRecorder:
         t_end = self.t_touch if self.t_touch is not None else self.t
         return {
             'outcome': outcome,
-            'touchdown_error_m': self.error,
+            'touchdown_error_m': None if outcome == 'no_offboard' else self.error,
             'states_visited': [e['state'] for e in self.timeline],
             'duration_s': t_end - self.engaged['t'] if self.engaged else None,
             'faults': faults,
             'min_sensor_height_m': self.min_h,
             'engaged': self.engaged,
+            'approach': self.approach,
+            'takeover': self.takeover,
+            'final_distance_m': self._xy(),
             'offboard_loss': {k: v for k, v in self.loss.items() if k != 'z'} if self.loss else None,
             'crashed': self.max_tilt > CRASH_TILT_DEG or (self.touch_speed or 0.0) > CRASH_SPEED_M_S,
             'max_tilt_deg': self.max_tilt,
@@ -238,7 +300,7 @@ def write_json(path, data):
 def main():
     import rclpy
     from nav_msgs.msg import Odometry
-    from px4_msgs.msg import TrajectorySetpoint, VehicleLandDetected, VehicleStatus
+    from px4_msgs.msg import TrajectorySetpoint, VehicleCommand, VehicleLandDetected, VehicleStatus
     from rclpy.parameter import Parameter
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from rclpy.signals import SignalHandlerOptions
@@ -250,9 +312,10 @@ def main():
     ap.add_argument('--fault-schedule', default='')
     ap.add_argument('--timeout-s', type=float, default=200.0)
     ap.add_argument('--on-pad-limit-m', type=float, default=ON_PAD_LIMIT_M)
+    ap.add_argument('--watch-s', type=float)
     a = ap.parse_args()
     rec = LandingRecorder([float(v) for v in a.pad_pose.split()][:3], a.timeout_s, parse_schedule(a.fault_schedule),
-                          a.on_pad_limit_m)
+                          a.on_pad_limit_m, a.watch_s)
 
     # Ctrl-C and SIGTERM still write the result, as far as it got.
     rclpy.init(signal_handler_options=SignalHandlerOptions.ALL)
@@ -280,11 +343,18 @@ def main():
         rec.on_state(now(), m.data)
         print('EVENT ' + json.dumps(rec.timeline[-1]), flush=True)
 
+    def on_approach(m):
+        event = rec.on_approach(now(), m.data)
+        if event:
+            print('EVENT ' + json.dumps(event), flush=True)
+
     best_effort = QoSProfile(depth=50, reliability=ReliabilityPolicy.BEST_EFFORT)
     latched = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     node.create_subscription(Odometry, '/sim/truth/drone_odom', on_odom, best_effort)
     node.create_subscription(Odometry, '/sim/truth/pad_odom', on_pad, best_effort)
     node.create_subscription(String, '/landing/state', on_state, latched)
+    node.create_subscription(String, '/landing/approach_state', on_approach, latched)
+    node.create_subscription(VehicleCommand, '/fmu/in/vehicle_command', lambda m: rec.on_command(now()), 50)
     node.create_subscription(Bool, '/kipa_sim/fault_active', lambda m: rec.on_fault(now(), m.data), latched)
     node.create_subscription(TrajectorySetpoint, '/fmu/in/trajectory_setpoint',
                              lambda m: rec.on_setpoint(now(), float(m.velocity[2])), 50)

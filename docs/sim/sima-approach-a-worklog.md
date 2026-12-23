@@ -1508,3 +1508,24 @@ The existing tests are unchanged: both test files only gained lines.
 0, 0 there, so every start is refused until somebody sets it). The new part `approach` of `test_sim_launch.py` failed
 before the change ("no such service") and passes now. All packages: 303 tests, 0 failures. No deviations from the plan;
 the test also checks that the topic says `OFF` from the start.
+
+### Task 5: the scenario tools
+
+`test_pilot.py --approach`, `landing_monitor.py --watch-s`, the `approach:` key of `run_scenario.py`, and three new pass
+rules in `summarize.py`. The new tests failed on the missing names first. Now 108 tests in the four files, 0 failures.
+
+**Rulings**
+
+1. **Without Offboard, a touchdown ends the watch, and the outcome is `no_offboard`.** In S7d, PX4 may already have
+   landed the drone at home, and PX4 can change its mode when it disarms. The plan did not cover this.
+   *Cost if wrong:* the last seconds after such a landing are not watched.
+2. **S7d also fails if the landing node never ended the approach.** A node that has died sends no commands either, and
+   would have passed. *Cost:* none.
+3. **The pad's coordinates are worked out at height 0 of the WGS84 ellipsoid,** as the plan's test asks. The field is
+   121 m higher, which changes 100 m by 2 mm. *Cost:* none.
+
+The whole package has 116 tests, 0 failures.
+
+**Paused here by the user (2026-12-23).** Tasks 6 (scenario files S7a–e, one flight each) and 7 (55 flights, documentation)
+have not been started, and the final review has not been done. **No GPS approach has been flown yet:** Tasks 2–5 are
+covered by unit tests and by starting the real node without PX4. Only PX4's own behaviour was flown (Task 1).

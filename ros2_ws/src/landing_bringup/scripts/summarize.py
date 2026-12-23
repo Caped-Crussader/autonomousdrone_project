@@ -10,6 +10,10 @@ The pass rule is the `pass:` section of the scenario, taken from the copy in the
   touchdown_error_max_m  the error must be below this
   min_sensor_height_m    the sensor must never have been lower than this above the pad (Offboard on)
   hold_within_s          PX4 must be in Hold this soon after the last setpoint, and stay there
+  nav_state_end          PX4's mode at the end must be this (4 Hold, 5 Return)
+  max_commands_after_takeover  at most this many PX4 commands after another mode was selected during the
+                         approach. No take-over at all fails, too.
+  final_distance_max_m   true horizontal distance to the pad centre at the end
   fault_limits           for every injected fault: dropout_stop_s / degrade_stop_s (until the descent
                          command ends; it must not come back) and descent_m [[trigger_h_m, limit], ...]
 
@@ -28,7 +32,8 @@ import sys
 import yaml
 
 DROPOUT = 2
-RULE_KEYS = {'outcomes', 'touchdown_error_max_m', 'min_sensor_height_m', 'hold_within_s', 'fault_limits'}
+RULE_KEYS = {'outcomes', 'touchdown_error_max_m', 'min_sensor_height_m', 'hold_within_s', 'fault_limits',
+             'nav_state_end', 'max_commands_after_takeover', 'final_distance_max_m'}
 FAULT_KEYS = {'dropout_stop_s', 'degrade_stop_s', 'descent_m'}
 
 
@@ -80,6 +85,19 @@ def judge(result, rule):
             reasons.append(f'Hold after {hold} s (limit {limit} s)')
         elif result.get('nav_state_end') != 4:
             reasons.append(f"Hold did not last (nav_state {result.get('nav_state_end')})")
+    want, nav = rule.get('nav_state_end'), result.get('nav_state_end')
+    if want is not None and nav != want:
+        reasons.append(f'PX4 ended in nav_state {nav} (should be {want})')
+    limit = rule.get('max_commands_after_takeover')
+    if limit is not None:
+        takeover = result.get('takeover')
+        if not takeover:
+            reasons.append('no take-over was seen')
+        elif takeover['commands_after'] > limit:
+            reasons.append(f"{takeover['commands_after']} commands after the take-over (limit {limit})")
+    limit, distance = rule.get('final_distance_max_m'), result.get('final_distance_m')
+    if limit is not None and (distance is None or not distance <= limit):
+        reasons.append(f'ended {distance} m from the pad (limit {limit} m)')
     if 'fault_limits' in rule:
         for f in result.get('faults', []):
             reasons += judge_fault(f, rule['fault_limits'])
@@ -94,6 +112,9 @@ def judge_run(run, result, rule):
     killed = any(n.get('what') == 'kill' for n in run.get('notes', []))
     if result['outcome'] == 'offboard_lost' and not killed:  # S5 would take it for the planned kill
         reasons.append('the landing node died by itself')
+    if result.get('takeover') and not killed and (result.get('approach') or {}).get('end_reason') is None:
+        # A dead node sends no commands either.
+        reasons.append('the landing node did not end the approach after the take-over')
     return reasons
 
 
@@ -147,6 +168,14 @@ def details(r):
         hold = loss['hold_after_s']
         out.append(f"killed in {loss['state']} at {loss['h_sensor_m']:.2f} m, Hold after "
                    f"{'never' if hold is None else f'{hold:.2f} s'}, lost {loss['height_lost_m']:.2f} m")
+    approach, takeover = r['result'].get('approach'), r['result'].get('takeover')
+    if approach and approach['t'] is not None:
+        out.append(f"approach from {approach['xy_m']:.0f} m: {approach['end_reason'] or 'not ended'}")
+    if r['result'].get('outcome') == 'no_offboard':
+        out.append(f"at the end {r['result']['final_distance_m']:.1f} m from the pad, nav_state "
+                   f"{r['result']['nav_state_end']}")
+    if takeover:
+        out.append(f"{takeover['commands_after']} commands after the take-over")
     if 'exited' == r['result'].get('outcome'):
         out.append(f"lowest {r['result']['min_sensor_height_m']:.2f} m")
     return '; '.join(out)

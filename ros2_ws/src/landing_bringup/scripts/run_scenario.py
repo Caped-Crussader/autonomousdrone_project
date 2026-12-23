@@ -11,7 +11,7 @@ about 1.5 minutes. Do not use the computer for anything heavy meanwhile: runs in
 sensor samples do not count and are flown again.
 
 Each run starts everything from zero (world, PX4, sim.launch.py, rosbag, landing_monitor.py), lets
-test_pilot.py take off and switch to Offboard, and stops everything when landing_monitor.py is done.
+test_pilot.py take off and switch to Offboard (or start the GPS approach), and stops everything when landing_monitor.py is done.
 Results: DIR/run_NN/{result.json, run.json, bag/, px4/, *.log}; at the end, summarize.py's verdict.
 
 Scenario keys (a list of poses or schedules is taken in turn, one per run):
@@ -27,6 +27,12 @@ Scenario keys (a list of poses or schedules is taken in turn, one per run):
                                enters `state` (without state: after Offboard is engaged).
   kill_node_at_s               optional: kill -9 the landing node this long after Offboard is engaged;
                                [min, max] draws the time at random (from the run's seed)
+  approach                     optional: start with the GPS approach instead of Offboard. Keys:
+      pad_error_m              error of the pad's coordinates in metres, [[north, east], ...], taken in turn
+      watch_s                  optional: no Offboard is expected; stop this long after the approach started
+      take_over_at_s           optional: switch PX4 to Return this long after the approach started, as a
+                               pilot would; a number, or [min, max] for a random time
+      kill_node_at_s           optional: kill -9 the landing node then (likewise). Both need watch_s.
   px4_params                   optional: {NAME: value} for start_px4.sh
   sensor_overrides             optional: {name: value} for fake_kipa_node, over landing.yaml
 """
@@ -54,12 +60,15 @@ from landing_monitor import parse_schedule, write_json  # noqa: E402
 
 REQUIRED = {'pad_pose', 'drone_spawn_pose', 'takeoff_alt_m', 'runs', 'seed', 'timeout_s', 'pass'}
 OPTIONAL = {'world': 'kipa_landing', 'fault_schedule': '', 'gust': [], 'kill_node_at_s': None, 'px4_params': {},
-            'sensor_overrides': {}}
+            'sensor_overrides': {}, 'approach': None}
+APPROACH_KEYS = {'pad_error_m', 'watch_s', 'take_over_at_s', 'kill_node_at_s'}
 STATES = {'SEARCH', 'HOMING', 'TRACK', 'COMMIT', 'TOUCHDOWN', 'RECOVER', 'EXIT'}
 BAG_TOPICS = ['/falcon/pose6dof', '/landing/state', '/landing/pad_rel', '/fmu/out/vehicle_local_position_v1',
               '/sim/truth/drone_odom', '/kipa_sim/fault_active', '/fmu/in/trajectory_setpoint',
-              '/fmu/out/vehicle_status_v1', '/fmu/out/vehicle_land_detected']  # the last two for check_landing.py
+              '/fmu/out/vehicle_status_v1', '/fmu/out/vehicle_land_detected',  # these two for check_landing.py
+              '/landing/approach_state', '/fmu/in/vehicle_command']
 DRONE_LINK = 'x500_0::base_link'
+WORLD_ORIGIN_LAT_LON = 15.42734419, 73.9815321  # <spherical_coordinates> of our worlds
 
 
 def share(package, *path):
@@ -84,6 +93,40 @@ def _numbers(text, n, what):
     return v
 
 
+def _time(value, what):
+    """A time in a scenario: a number, or [min, max]."""
+    if isinstance(value, list) and not (len(value) == 2 and value[0] < value[1]):
+        raise ValueError(f'{what}: expected a number or [min, max], got {value}')
+
+
+def _draw(value, seed):
+    return random.Random(seed).uniform(*value) if isinstance(value, list) else value
+
+
+def _check_approach(a):
+    if not isinstance(a, dict) or set(a) - APPROACH_KEYS or 'pad_error_m' not in a:
+        raise ValueError(f'approach: needs pad_error_m, and may have {sorted(APPROACH_KEYS - {"pad_error_m"})}; got {a}')
+    errors = a['pad_error_m']
+    if not (isinstance(errors, list) and errors and all(isinstance(e, list) and len(e) == 2 for e in errors)):
+        raise ValueError(f'approach: pad_error_m must be a list of [north, east], got {errors}')
+    for key in ('take_over_at_s', 'kill_node_at_s'):
+        _time(a.get(key), f'approach: {key}')
+        if a.get(key) is not None and a.get('watch_s') is None:
+            raise ValueError(f'approach: {key} needs watch_s, too')
+
+
+def pad_lat_lon(pad_pose, error_ne=(0.0, 0.0)):
+    """(latitude, longitude) of the pad in the sim, plus an error in metres north and east. Gazebo uses
+    the WGS84 ellipsoid (PX4's sphere would be 0.3 m off after 60 m), and its x is east."""
+    east, north = _numbers(pad_pose, 6, 'pad_pose')[:2]
+    lat0, lon0 = WORLD_ORIGIN_LAT_LON
+    a, e2 = 6378137.0, 0.00669437999014
+    w = 1.0 - e2 * math.sin(math.radians(lat0)) ** 2
+    meridian, transverse = a * (1.0 - e2) / w ** 1.5, a / math.sqrt(w)  # radii of curvature
+    return (lat0 + math.degrees((north + error_ne[0]) / meridian),
+            lon0 + math.degrees((east + error_ne[1]) / (transverse * math.cos(math.radians(lat0)))))
+
+
 def load_scenario(path):
     with open(path) as f:
         raw = yaml.safe_load(f)
@@ -105,9 +148,9 @@ def load_scenario(path):
             raise ValueError(f"gust: unknown state {g['state']!r}")
         if len(g['force_n']) != 3:
             raise ValueError('gust: force_n needs 3 numbers')
-    kill = s['kill_node_at_s']
-    if isinstance(kill, list) and not (len(kill) == 2 and kill[0] < kill[1]):
-        raise ValueError(f'kill_node_at_s: expected a number or [min, max], got {kill}')
+    _time(s['kill_node_at_s'], 'kill_node_at_s')
+    if s['approach'] is not None:
+        _check_approach(s['approach'])
     with open(landing_yaml()) as f:
         known = yaml.safe_load(f)['fake_kipa_node']['ros__parameters']
     if set(s['sensor_overrides']) - set(known):
@@ -120,13 +163,21 @@ def plan_run(s, slot, attempt):
     """Everything that defines one run. A replacement for an invalid run has the same slot (so the same
     pose and faults) but a new attempt number (so new noise)."""
     seed = s['seed'] + attempt
-    kill = s['kill_node_at_s']
+    approach = None
+    if s['approach']:
+        a = s['approach']
+        error = a['pad_error_m'][slot % len(a['pad_error_m'])]
+        lat, lon = pad_lat_lon(s['pad_pose'], error)
+        approach = {'pad_error_m': error, 'pad_lat_deg': lat, 'pad_lon_deg': lon, 'watch_s': a.get('watch_s'),
+                    'take_over_at_s': _draw(a.get('take_over_at_s'), seed),
+                    'kill_node_at_s': _draw(a.get('kill_node_at_s'), seed)}
     return {
         'slot': slot, 'attempt': attempt, 'seed': seed, 'world': s['world'], 'pad_pose': s['pad_pose'],
         'drone_pose': s['drone_spawn_pose'][slot % len(s['drone_spawn_pose'])],
         'fault_schedule': s['fault_schedule'][slot % len(s['fault_schedule'])],
         'gusts': s['gust'],
-        'kill_node_at_s': random.Random(seed).uniform(*kill) if isinstance(kill, list) else kill,
+        'kill_node_at_s': _draw(s['kill_node_at_s'], seed),
+        'approach': approach,
         'takeoff_alt_m': s['takeoff_alt_m'], 'timeout_s': s['timeout_s'],
     }
 
@@ -137,23 +188,32 @@ def px4_env(s):
     return {f'PX4_PARAM_{k}': str(v) for k, v in params.items()}
 
 
-def write_params(landing_yaml, sensor_overrides, out):
+def write_params(landing_yaml, sensor_overrides, out, landing_overrides=None):
     """A full copy of landing.yaml: a file with only our changes would put both nodes on built-in defaults."""
     with open(landing_yaml) as f:
         params = yaml.safe_load(f)
     params['fake_kipa_node']['ros__parameters'].update(sensor_overrides)
+    params['landing_offboard_node']['ros__parameters'].update(landing_overrides or {})
     with open(out, 'w') as f:
         yaml.safe_dump(params, f, sort_keys=False)
 
 
-def why_invalid(run, result, ekf_ok, gusts_done):
+def why_invalid(run, result, ekf_ok, gusts_done, notes=()):
     """Why this run says nothing about the landing code, or None. Checked before looking at whether it
     passed, so that bad results cannot be sorted out this way."""
     if result is None:
         return 'no result.json'
     if not ekf_ok or result.get('rtf', 1.0) < 0.95:
         return 'overloaded computer (see ekf.log)'
-    if not result.get('engaged'):
+    if run['approach']:
+        flown, done = result.get('approach') or {}, {n.get('what') for n in notes}
+        if not flown.get('states'):
+            # Our node refused every start: that is its failure, so the run counts.
+            return None if flown.get('refused') else 'the approach was never started (see pilot.log)'
+        for key, what in (('take_over_at_s', 'take over'), ('kill_node_at_s', 'kill')):
+            if run['approach'][key] is not None and what not in done:
+                return f'"{what}" did not happen'
+    elif not result.get('engaged'):
         return 'Offboard was never engaged (see pilot.log)'
     if not result.get('complete', True):
         return 'the monitor was stopped early'
@@ -266,6 +326,16 @@ def kill_landing_node(launch):
     return None
 
 
+def take_over():
+    """Return, as if a pilot had selected it. This does not go through ROS, so every message on
+    /fmu/in/vehicle_command after it comes from our node."""
+    px4 = os.environ.get('PX4_DIR', os.path.expanduser('~/Code/PX4-Autopilot'))
+    r = subprocess.run([os.path.join(px4, 'build', 'px4_sitl_default', 'bin', 'px4-commander'), 'mode', 'auto:rtl'],
+                       capture_output=True, text=True, timeout=5)
+    if r.returncode != 0:
+        raise RuntimeError(f'take over: px4-commander failed: {r.stdout}{r.stderr}')
+
+
 class Wind:
     """Gusts through Gazebo's ApplyLinkWrench system, sent from here. The `gz topic` command does the
     same, but takes about 0.9 s to start: longer than the drone needs from COMMIT to the pad."""
@@ -308,7 +378,9 @@ def fly(run, s, out):
     done, notes = 0, []
     try:
         params = os.path.join(out, 'params.yaml')
-        write_params(landing_yaml(), s['sensor_overrides'], params)
+        a = run['approach'] or {}
+        write_params(landing_yaml(), s['sensor_overrides'], params,
+                     {k: a[k] for k in ('pad_lat_deg', 'pad_lon_deg') if a})
         procs.start('world', [share('kipa_sim', 'scripts', 'start_world.sh'),
                               share('kipa_sim', 'worlds', f"{run['world']}.sdf.in"), run['pad_pose'], run['drone_pose']])
         procs.start('px4', [share('landing_bringup', 'scripts', 'start_px4.sh'), '--headless'],
@@ -324,11 +396,12 @@ def fly(run, s, out):
         procs.start('bag', ['ros2', 'bag', 'record', '-o', os.path.join(out, 'bag'), *BAG_TOPICS])
         monitor = procs.start('monitor', [
             sys.executable, '-u', os.path.join(HERE, 'landing_monitor.py'), '--out', os.path.join(out, 'result.json'),
-            '--pad-pose', run['pad_pose'], '--fault-schedule', run['fault_schedule'], '--timeout-s', str(run['timeout_s'])])
+            '--pad-pose', run['pad_pose'], '--fault-schedule', run['fault_schedule'], '--timeout-s', str(run['timeout_s']),
+            *(['--watch-s', str(a['watch_s'])] if a.get('watch_s') is not None else [])])
         procs.wait_for('monitor', 'watching', 30)
         procs.wait_for('bag', 'Recording...', 30)
         pilot = procs.start('pilot', [sys.executable, '-u', os.path.join(HERE, 'test_pilot.py'),
-                                      '--takeoff-alt-m', str(run['takeoff_alt_m'])])
+                                      '--takeoff-alt-m', str(run['takeoff_alt_m']), *(['--approach'] if a else [])])
         wind = Wind(run['world']) if run['gusts'] else None
 
         # What happens to the drone, in order. Times are sim time; real time runs equally fast.
@@ -339,6 +412,9 @@ def fly(run, s, out):
             todo.append((Trigger(t[1], t[0] + g['duration_s']), 'gust ends', g))
         if run['kill_node_at_s'] is not None:
             todo.append((Trigger(None, run['kill_node_at_s']), 'kill', None))
+        for key, what in (('take_over_at_s', 'take over'), ('kill_node_at_s', 'kill')):
+            if a.get(key) is not None:
+                todo.append((Trigger('FLY_TO_PAD', a[key]), what, None))
         deadline = time.monotonic() + run['timeout_s'] + 30
         offset = seen = None
         while monitor.poll() is None:
@@ -359,6 +435,8 @@ def fly(run, s, out):
                 elif what == 'gust ends':
                     wind.stop()
                     done += 1
+                elif what == 'take over':
+                    take_over()
                 elif not kill_landing_node(launch):
                     raise RuntimeError('found no landing node to kill')
                 notes.append({'t': time.monotonic() - offset, 'what': what})
@@ -430,7 +508,7 @@ def main():
         t0 = time.monotonic()
         gusts_done, notes = fly(run, s, run_dir)
         result = summarize.load(os.path.join(run_dir, 'result.json'))
-        invalid = why_invalid(run, result, flight_log_ok(run_dir), gusts_done)
+        invalid = why_invalid(run, result, flight_log_ok(run_dir), gusts_done, notes)
         done = {**run, 'invalid': invalid, 'notes': notes}
         write_json(os.path.join(run_dir, 'run.json'), done)
         if not invalid:

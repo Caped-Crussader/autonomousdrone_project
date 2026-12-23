@@ -1,32 +1,37 @@
 #!/usr/bin/env python3
 """test_pilot.py — the automatic stand-in for the pilot with QGroundControl (plan Task 12).
 
-    ros2 run landing_bringup test_pilot.py --takeoff-alt-m 10
+    ros2 run landing_bringup test_pilot.py --takeoff-alt-m 10 [--approach]
 
 Waits until PX4 is ready, arms, takes off, and switches to Offboard at takeoff-alt-m - 0.5 m. From
 there the landing node flies. (It is a tool for tests, not a test itself; its own test is
 test/test_test_pilot.py.)
+
+With --approach it waits for the end of the take-off (PX4 is then in Hold) and calls
+/landing/start_approach instead: the landing node flies to the pad and switches to Offboard itself.
+A refused start is printed with its reason, and tried again.
 
 PX4 climbs to MIS_TAKEOFF_ALT, which must be set to the same altitude: run_scenario.py does that,
 or put PX4_PARAM_MIS_TAKEOFF_ALT=10 in front of start_px4.sh. Its climb ends up to 1.9 m off,
 because in SITL the height estimate is wrong while PX4 arms and sets home. Switching while still
 climbing past takeoff-alt-m - 0.5 m therefore gives a better defined start than waiting for the hover.
 
-Exit code 0: Offboard is active. 1: it gave up, and says at which step.
+Exit code 0: Offboard is active, or the approach has started. 1: it gave up, and says at which step.
 """
 import argparse
 import math
 import sys
 
-NAV_TAKEOFF, NAV_OFFBOARD = 17, 14
+NAV_HOLD, NAV_TAKEOFF, NAV_OFFBOARD = 4, 17, 14
 NAN = math.nan
 
 
 class PilotSequence:
     """ROS-free. Call step() often; it returns the command to send now, or None."""
 
-    def __init__(self, takeoff_alt_m, timeout_s=90.0, repeat_s=1.0):
+    def __init__(self, takeoff_alt_m, timeout_s=90.0, repeat_s=1.0, approach=False):
         self.alt, self.timeout_s, self.repeat_s = takeoff_alt_m, timeout_s, repeat_s
+        self.approach = approach
         self.stage = 'wait for PX4'
         self.done, self.failed = False, None
         self.t0 = self.t_sent = None
@@ -41,11 +46,11 @@ class PilotSequence:
     def _next(self, stage):
         self.stage, self.t_sent = stage, None
 
-    def step(self, t, ready, altitude_m, armed, nav_state):
+    def step(self, t, ready, altitude_m, armed, nav_state, approach_started=False):
         self.t0 = t if self.t0 is None else self.t0
         if self.done or self.failed:
             return None
-        if self.stage in ('climb', 'offboard') and not armed:
+        if self.stage in ('climb', 'offboard', 'approach') and not armed:
             self.failed = self.stage
             return None
         if t - self.t0 >= self.timeout_s:
@@ -57,12 +62,14 @@ class PilotSequence:
             self._next('takeoff')
         if self.stage == 'takeoff' and nav_state == NAV_TAKEOFF:
             self._next('climb')
-        if self.stage == 'climb' and altitude_m >= self.alt - 0.5:
+        if self.stage == 'climb' and self.approach and nav_state == NAV_HOLD:
+            self._next('approach')
+        if self.stage == 'climb' and not self.approach and altitude_m >= self.alt - 0.5:
             self._next('offboard')
-        if self.stage == 'offboard' and nav_state == NAV_OFFBOARD:
+        if (self.stage == 'offboard' and nav_state == NAV_OFFBOARD) or (self.stage == 'approach' and approach_started):
             self.done = True
             return None
-        return self._send(t, self.stage) if self.stage in ('arm', 'takeoff', 'offboard') else None
+        return self._send(t, self.stage) if self.stage in ('arm', 'takeoff', 'offboard', 'approach') else None
 
 
 def command_fields(command):
@@ -83,21 +90,30 @@ def main():
     from px4_msgs.msg import VehicleCommand, VehicleLocalPosition, VehicleStatus
     from rclpy.parameter import Parameter
     from rclpy.qos import qos_profile_sensor_data
+    from std_srvs.srv import Trigger
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--takeoff-alt-m', type=float, required=True)
     ap.add_argument('--timeout-s', type=float, default=90.0)
+    ap.add_argument('--approach', action='store_true', help='start the GPS approach instead of Offboard')
     a = ap.parse_args()
 
     rclpy.init()
     node = rclpy.create_node('test_pilot', parameter_overrides=[Parameter('use_sim_time', value=True)])
-    pilot = PilotSequence(a.takeoff_alt_m, a.timeout_s)
+    pilot = PilotSequence(a.takeoff_alt_m, a.timeout_s, approach=a.approach)
     last = {}
     node.create_subscription(VehicleStatus, '/fmu/out/vehicle_status_v1', lambda m: last.update(status=m),
                              qos_profile_sensor_data)
     node.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1',
                              lambda m: last.update(lpos=m), qos_profile_sensor_data)
     pub = node.create_publisher(VehicleCommand, '/fmu/in/vehicle_command', 10)
+    start = node.create_client(Trigger, '/landing/start_approach')
+
+    def on_answer(future):
+        answer = future.result()
+        last['approach_started'] = last.get('approach_started', False) or answer.success
+        if not answer.success:
+            print(f'test_pilot: the approach was refused: {answer.message}', flush=True)
 
     def tick():
         t = node.get_clock().now().nanoseconds * 1e-9
@@ -110,10 +126,16 @@ def main():
             ready=bool(status and lpos and status.pre_flight_checks_pass and lpos.xy_valid and lpos.z_valid),
             altitude_m=-lpos.z if lpos else 0.0,
             armed=bool(status and status.arming_state == VehicleStatus.ARMING_STATE_ARMED),
-            nav_state=status.nav_state if status else 0)
+            nav_state=status.nav_state if status else 0,
+            approach_started=last.get('approach_started', False))
         if pilot.stage != stage:
             print(f'test_pilot: {t:.2f} s: {pilot.stage} (altitude {-lpos.z:.2f} m)', flush=True)
-        if command:
+        if command == 'approach':
+            if start.service_is_ready():
+                start.call_async(Trigger.Request()).add_done_callback(on_answer)
+            else:
+                print('test_pilot: /landing/start_approach is not there (yet)', flush=True)
+        elif command:
             pub.publish(VehicleCommand(**command_fields(command)))
 
     node.create_timer(0.02, tick)
@@ -123,7 +145,7 @@ def main():
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     if pilot.done:
-        print('test_pilot: Offboard is active', flush=True)
+        print('test_pilot: ' + ('the approach has started' if a.approach else 'Offboard is active'), flush=True)
         return 0
     print(f'test_pilot: GAVE UP at "{pilot.failed or pilot.stage}"', flush=True)
     return 1

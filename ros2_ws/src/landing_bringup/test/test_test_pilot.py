@@ -12,12 +12,13 @@ HOLD, TAKEOFF, OFFBOARD = 4, 17, 14
 
 
 class Px4:
-    """Just enough PX4: it obeys each command after having refused it `refuse` times."""
+    """Just enough PX4 (and landing node): it obeys each command after having refused it `refuse` times."""
 
     def __init__(self, refuse=None):
         self.ready, self.armed, self.nav, self.z = True, False, HOLD, -0.4  # the EKF height starts off wrong
         self.refuse = dict(refuse or {})
         self.sent = []
+        self.approach_started = False
 
     def command(self, t, c):
         self.sent.append((round(t, 2), c))
@@ -29,6 +30,8 @@ class Px4:
             self.nav = TAKEOFF
         elif c == 'offboard':
             self.nav = OFFBOARD
+        elif c == 'approach':
+            self.approach_started = True
 
 
 def fly(pilot, px4, seconds):
@@ -37,7 +40,9 @@ def fly(pilot, px4, seconds):
         t += 0.02
         if px4.nav == TAKEOFF:
             px4.z -= 1.5 * 0.02
-        c = pilot.step(t, ready=px4.ready, altitude_m=-px4.z, armed=px4.armed, nav_state=px4.nav)
+            px4.nav = HOLD if -px4.z >= 10.0 else TAKEOFF  # the take-off ends in Hold
+        c = pilot.step(t, ready=px4.ready, altitude_m=-px4.z, armed=px4.armed, nav_state=px4.nav,
+                       approach_started=px4.approach_started)
         if c:
             px4.command(t, c)
     return t
@@ -90,3 +95,10 @@ def test_command_numbers():
     for c in (arm, takeoff, offboard):
         assert c['timestamp'] == 0 and c['from_external'] is True
         assert c['target_system'] == c['target_component'] == c['source_system'] == c['source_component'] == 1
+
+
+def test_approach_is_started_from_hold_instead_of_offboard():
+    px4, pilot = Px4({'approach': 2}), PilotSequence(10.0, approach=True)
+    fly(pilot, px4, 60)
+    assert pilot.done and px4.nav == HOLD
+    assert [c for _, c in px4.sent] == ['arm', 'takeoff', 'approach', 'approach', 'approach']

@@ -94,6 +94,26 @@ def test_s5c_height():
     assert judge(result(outcome='exited', touchdown_error_m=None, min_sensor_height_m=4.69), S5C)
 
 
+def test_s7_rules():
+    d = {'outcomes': ['no_offboard'], 'nav_state_end': 5, 'max_commands_after_takeover': 0}
+    ok = result(outcome='no_offboard', nav_state_end=5, takeover={'t': 9.0, 'nav_state': 5, 'commands_after': 0})
+    assert judge(ok, d) == []
+    assert judge({**ok, 'nav_state_end': 4}, d) and judge({**ok, 'takeover': None}, d)
+    assert judge({**ok, 'takeover': {**ok['takeover'], 'commands_after': 1}}, d)
+    e = {'outcomes': ['no_offboard'], 'final_distance_max_m': 2.0}
+    assert judge({**ok, 'final_distance_m': 1.9}, e) == [] and judge({**ok, 'final_distance_m': 2.1}, e)
+
+
+def test_s7d_a_dead_landing_node_does_not_pass_as_a_silent_one():
+    # It sends no commands after the take-over either.
+    d = {'outcomes': ['no_offboard'], 'max_commands_after_takeover': 0}
+    r = result(outcome='no_offboard', takeover={'t': 9.0, 'nav_state': 5, 'commands_after': 0},
+               approach={'states': ['FLY_TO_PAD', 'OFF'], 'end_reason': 'PX4 is not in Hold any more', 'refused': []})
+    assert summarize.judge_run({'notes': [{'what': 'take over'}]}, r, d) == []
+    r['approach'] = {'states': ['FLY_TO_PAD'], 'end_reason': None, 'refused': []}
+    assert 'did not end the approach' in summarize.judge_run({'notes': [{'what': 'take over'}]}, r, d)[0]
+
+
 def test_an_unknown_rule_is_an_error():
     with pytest.raises(ValueError, match='touchdown_eror_max_m'):
         judge(result(), {'outcomes': ['landed_on_pad'], 'touchdown_eror_max_m': 0.1})

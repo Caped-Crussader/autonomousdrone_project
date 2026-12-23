@@ -1607,8 +1607,43 @@ lost message, exactly when somebody presses Pause within the last metre. **Chang
 
 1. **The review came first,** see above. *Cost:* the reviewer has not seen Task 7's documentation; it reads that at the end.
 2. **One more PX4 topic,** instead of only the "has moved" rule. *Cost if wrong:* an approach ends too early, with a message.
-3. **Two minor points stay open.** If `px4-commander` hangs during a take-over, `run_scenario.py` stops with a traceback. And if
+3. **Three minor points stay open.** If `px4-commander` hangs during a take-over, `run_scenario.py` stops with a traceback. And if
    6DOF locks during an approach and moves the pad's height by more than 1 m, the approach ends with "stopped on the way"
-   (not possible at 10 m, and harmless). *Cost:* a batch to restart; a confusing message.
+   (not possible at 10 m, and harmless). And a second approach accepts PX4's confirmation from the first one. That only matters
+   if two messages get lost: the new confirmation, and the report of a Pause in the last metre. *Cost:* a batch to restart; a
+   confusing message; the last one is less likely than the single lost message above. Tighten it when the flight code changes next.
 
-**Status:** Task 7 (55 flights, documentation) is still to do.
+### Task 7: the batch and the documentation
+
+**37 of 37 flights passed,** on commit `4de68ae`: S7a–e 5 times each, S1–S5c 2 times each. No invalid run, no crash. The computer
+kept up in every flight (longest estimator cycle 16 ms). The table, and what it does not show, is in
+[`sim_runs/README.md`](../../sim_runs/README.md); the raw data on this computer are in `sim_runs/gps/`.
+
+**Decided by the user during the batch:** 2 runs of S1–S5c instead of 5, so 37 flights instead of the plan's 55. The 10 runs each
+that `process.md` §10 asks for before the first real flight are still to be flown.
+
+Behind the numbers:
+
+- **The first batch was stopped after 2 good flights** (S7a), because the flight code changed once more (see above). They do not count.
+- **60 m took 25–40 s,** not the 20 s that 3 m/s would give: PX4 often flew slower. I did not look into why. The margins are
+  large: at most 1.7 s without coming 1 m closer (limit 5 s), and 40 s in total (limit 90 s).
+- **S7d, run 0, ended with "PX4 was given another target"** instead of "not in Hold any more": the news of the Return target came
+  before the news of the mode. Both end the approach silently.
+- **Pause and failsafe** were flown once more on the final commit: 4 of 4 checks passed.
+
+**The how-to was tried out** by running its commands as written, without the Gazebo window, and with PX4's own take-off command
+instead of QGC. A start on the ground was refused ("the drone is not armed"). In the air, one command flew the drone 60 m and
+landed it 2.3 cm from the centre.
+
+**Rulings**
+
+1. **The plan's text is unchanged,** except for your own formatting. It still says 55 flights, and its S7c rule lacks "ends in Hold". *Cost:* read it
+   together with this list.
+2. **Not flown by anybody:** the checks by hand (geofence set in QGC, QGC's Pause button, take-over with the sticks). The steps
+   are in `ros2_ws/README.md`. *Cost:* gaps until somebody does them.
+
+**The reviewer's second pass** (the fixes and this documentation) found nothing new in the code: its points 1–6 are closed. It
+found two important mistakes in the how-to, both corrected: it did not say what the drone does after a stop (up to 4 m further; Return
+climbs to 30 m), and it used the sim's `landing.yaml` for the field, where three of its values are wrong. Three small ones, too.
+
+**Status:** the plan's Tasks 1–7 and the review are done. Before the first real flight: S1–S5c 10 times each, and the checks by hand.

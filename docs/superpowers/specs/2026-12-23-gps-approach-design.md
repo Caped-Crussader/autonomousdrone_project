@@ -1,7 +1,7 @@
 # GPS approach: fly to the pad, then hand over to Offboard
 
 **Date:** 2026-12-23
-**Status:** approved 2026-12-23. The team decisions in section 8 are still open. Nothing is built yet, and `process.md` is unchanged.
+**Status:** approved 2026-12-23. The team decisions in section 8 are still open. Built and tested in simulation, not yet on the drone: see [`sim_runs/README.md`](../../../sim_runs/README.md). `process.md` is unchanged.
 **Changed after approval:** what happens when the drone stops on the way, and when PX4's data stop arriving (section 3, marked ✎). Found while writing the build plan.
 **Changed after the code review of 2026-12-23** (marked ◆): Pause and "Go to location" are recognised by PX4's target, and a failsafe no longer counts as Hold.
 **Applies to:** the static pad, approach A (`landing_offboard`).

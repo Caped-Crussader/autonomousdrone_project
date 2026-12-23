@@ -32,6 +32,7 @@ import sys
 import yaml
 
 DROPOUT = 2
+SAME_TIME_S = 0.1  # PX4's status and our node's answer to it can reach the monitor in either order
 RULE_KEYS = {'outcomes', 'touchdown_error_max_m', 'min_sensor_height_m', 'hold_within_s', 'fault_limits',
              'nav_state_end', 'max_commands_after_takeover', 'final_distance_max_m'}
 FAULT_KEYS = {'dropout_stop_s', 'degrade_stop_s', 'descent_m'}
@@ -110,11 +111,18 @@ def judge_run(run, result, rule):
         return ['no result.json']
     reasons = judge(result, rule)
     killed = any(n.get('what') == 'kill' for n in run.get('notes', []))
-    if result['outcome'] == 'offboard_lost' and not killed:  # S5 would take it for the planned kill
+    died = any(n.get('what') == 'landing node died' for n in run.get('notes', []))
+    if died or (result['outcome'] == 'offboard_lost' and not killed):  # S5 would take it for the planned kill
         reasons.append('the landing node died by itself')
-    if result.get('takeover') and not killed and (result.get('approach') or {}).get('end_reason') is None:
+    approach, takeover = result.get('approach') or {}, result.get('takeover')
+    if takeover and not killed and approach.get('end_reason') is None:
         # A dead node sends no commands either.
         reasons.append('the landing node did not end the approach after the take-over')
+    # An approach that ended by itself leaves a hovering drone: the planned event then tests nothing.
+    if takeover and approach.get('t_end') is not None and approach['t_end'] < takeover['t'] - SAME_TIME_S:
+        reasons.append(f"the approach ended before the take-over: {approach['end_reason']}")
+    if killed and approach.get('end_reason') is not None:
+        reasons.append(f"the approach ended before the landing node was killed: {approach['end_reason']}")
     return reasons
 
 

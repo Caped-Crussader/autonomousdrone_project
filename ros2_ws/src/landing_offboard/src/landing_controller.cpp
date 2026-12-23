@@ -12,6 +12,8 @@ using landing_core::State;
 using landing_core::Verdict;
 
 namespace {
+constexpr double kSameTime_s = 0.1;  // messages this close together were lost together
+
 landing_core::ApproachConfig approachConfig(const ControllerConfig& c) {
   landing_core::ApproachConfig a = c.approach;
   a.command_repeat_s = c.command_repeat_s;
@@ -125,6 +127,8 @@ void LandingController::onVehicleStatus(bool armed, bool offboard_active, bool h
 
 void LandingController::onLandDetected(bool landed) { landed_ = landed; }
 
+void LandingController::onPx4Target(const landing_core::GlobalPoint& target) { px4_target_ = target; }
+
 void LandingController::onPose(double now, const landing_core::PoseSample& s) {
   checkClock(now);
   ++stats_.poses;
@@ -226,9 +230,13 @@ landing_core::ApproachInputs LandingController::approachInputs(double now) const
   in.t = now;
   in.armed = armed_;
   in.landed = landed_;
-  in.hold_active = hold_ && recent(t_status_);
+  // If the position is too old, the link may be gone, and with it the news that the pilot flies now.
+  // "Hold" then only counts if it came clearly later than the last position.
+  const bool link_ok = recent(t_lpos_) || (t_lpos_ && t_status_ && *t_status_ > *t_lpos_ + kSameTime_s);
+  in.hold_active = hold_ && recent(t_status_) && link_ok;
   in.offboard_active = offboard_;
   in.pad_z_N = padAltitude();
+  in.px4_target = px4_target_;
   if (lp_last_) {
     const LocalPosition& lp = *lp_last_;
     in.position_ok = lp.xy_valid && lp.z_valid && lp.v_xy_valid && lp.xy_global && lp.z_global &&

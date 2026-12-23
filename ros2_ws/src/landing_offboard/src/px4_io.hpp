@@ -7,12 +7,17 @@
 // component 1, with from_external = true.
 #pragma once
 
+#include <optional>
+
 #include <Eigen/Core>
 
 #include <px4_msgs/msg/offboard_control_mode.hpp>
+#include <px4_msgs/msg/position_setpoint_triplet.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
 #include <px4_msgs/msg/vehicle_command.hpp>
+#include <px4_msgs/msg/vehicle_status.hpp>
 
+#include "landing_core/approach.hpp"
 #include "landing_core/fsm.hpp"
 
 namespace landing_offboard {
@@ -37,5 +42,13 @@ px4_msgs::msg::VehicleCommand makeFlyTo(double lat_deg, double lon_deg, double a
 px4_msgs::msg::VehicleCommand makeStop();
 // VEHICLE_CMD_DO_SET_MODE (176): param1 = 1 (custom mode), param2 = 6 (OFFBOARD).
 px4_msgs::msg::VehicleCommand makeRequestOffboard();
+
+// What PX4 says, for the GPS approach.
+// In Hold because somebody chose it. In a failsafe (RC lost, battery low) PX4 also holds, for
+// COM_FAIL_ACT_T, before it returns or lands. It would take any mode request in that time as
+// "the pilot has taken over", and drop the failsafe.
+bool inHold(const px4_msgs::msg::VehicleStatus& s);
+// Where PX4 is flying to; nullopt if it has no target (e.g. in Offboard).
+std::optional<landing_core::GlobalPoint> px4Target(const px4_msgs::msg::PositionSetpointTriplet& m);
 
 }  // namespace landing_offboard

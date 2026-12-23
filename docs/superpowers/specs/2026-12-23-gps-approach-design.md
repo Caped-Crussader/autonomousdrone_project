@@ -3,6 +3,7 @@
 **Date:** 2026-12-23
 **Status:** approved 2026-12-23. The team decisions in section 8 are still open. Nothing is built yet, and `process.md` is unchanged.
 **Changed after approval:** what happens when the drone stops on the way, and when PX4's data stop arriving (section 3, marked ✎). Found while writing the build plan.
+**Changed after the code review of 2026-12-23** (marked ◆): Pause and "Go to location" are recognised by PX4's target, and a failsafe no longer counts as Hold.
 **Applies to:** the static pad, approach A (`landing_offboard`).
 
 ## 1. What and why
@@ -67,9 +68,11 @@ The service refuses, and says why, unless all of these are true:
 | Event | Reaction |
 |---|---|
 | PX4 leaves Hold for any mode we did not ask for (pilot, RC loss, low battery, geofence) | `OFF`. **Send nothing.** |
+| ◆ PX4 holds because of a failsafe (RC lost, battery low): it does that for `COM_FAIL_ACT_T` (5 s) before it returns | `OFF`. **Send nothing:** PX4 would take any command from us as "the pilot has taken over", and cancel the Return. |
+| ◆ PX4 reports a target that is not ours (Pause or "Go to location" in QGC) | `OFF`. **Send nothing.** This also works just before the pad, where standing still looks like arriving. |
 | GPS quality falls below the start limit | Stop the drone, then `OFF` |
 | ✎ The target has no effect: the drone is not `progress_min_m` closer after `progress_timeout_s` | Send the target once more. If there is still no progress after the same time again: stop, then `OFF`. The usual cause is a target outside the geofence. |
-| ✎ The drone was on its way, but has not come closer for `progress_timeout_s` | `OFF`. **Send nothing.** An operator who presses Pause or "Go to location" in QGC leaves PX4 in Hold, so a new target or a stop from us would override them. |
+| ✎ The drone was on its way (◆ 1 m closer, or ever faster than `arrival_speed_m_s`), but has not come closer for `progress_timeout_s` | `OFF`. **Send nothing.** An operator who presses Pause or "Go to location" in QGC leaves PX4 in Hold, so a new target or a stop from us would override them. |
 | ✎ No PX4 status for `px4_stale_s` (link lost) | `OFF`. **Send nothing:** we no longer know who is flying. |
 | `approach_timeout_s` is over | Stop the drone, then `OFF` |
 | PX4 does not accept Offboard within `handover_timeout_s` | `OFF`. The drone keeps hovering above the pad in Hold. |
@@ -93,6 +96,9 @@ Read from the PX4 v1.17 source, and confirmed in one SITL flight on 2026-12-23 (
 - **Never repeat command 192 on a timer.** Each one puts PX4 back into Hold, so a repeat would take control away from a pilot who has just taken over. Send it only while the latest status says Hold. The same goes for the Offboard request.
 - **Requesting Hold does not stop an approach.** PX4 is already in Hold, so nothing changes and it flies on to the target. To stop, send command 192 with `param2` = 1 and every other parameter NaN, which PX4 treats as "pause here".
 - **PX4 acknowledges command 192 even if the geofence refuses the target.** The node therefore watches the distance instead of the acknowledgement. QGC shows "Reposition is outside geofence".
+- ◆ **PX4 reports where it is flying to** in `/fmu/out/position_setpoint_triplet`, on every change. It passes our latitude, longitude and altitude on unchanged, so an exact comparison tells whether the target is still ours. If the geofence refuses our target, the old one stays.
+- ◆ **`nav_state` does not show a failsafe that is about to act.** It says Hold for 5 s; only `failsafe` in the same message tells. A mode request in that time cancels the failsafe, even a request for the same mode.
+- ◆ **A Pause while the drone is still speeding up** makes PX4 overshoot by about 4 m and come back. That is PX4, not our node.
 - **Request Offboard:** `VEHICLE_CMD_DO_SET_MODE` (176) with `param1` = 1, `param2` = 6, as `test_pilot.py` already does. The node streams setpoints all the time, so PX4 can accept it.
 
 ## 5. Measuring the pad

@@ -12,6 +12,7 @@ pipeline: to run the sim, use `start_px4.sh` and `sim.launch.py` (plan Task 11, 
 | `pilot_offboard_landing.sh` | The QGC stand-in for plan Task 10 Step 3. It runs `commander takeoff`, then `commander mode offboard`, then waits for the disarm. With `--leave-offboard-at STATE` it instead switches PX4 out of Offboard (Position mode first, then Hold). With `--carry-and-rearm` it moves the landed drone elsewhere and arms it again while still in Offboard: it must stay within 0.15 m (`REARM_MAX_M`). |
 | `check_landing.py` | Reads the bag of a landing run: the `/landing/state` timeline, the touchdown error against ground truth, how far the drone moves if it is armed again, and the estimate's error by height. |
 | `check_reposition.py` | A pilot for `session.sh`: flies each PX4 behaviour that the GPS approach relies on once (fly to a GPS point in Hold, pause, geofence, Offboard from Hold). Our landing node is not involved. |
+| `check_approach_override.py` | A pilot for `session.sh`, with the landing node: does the node keep out of the way when somebody presses Pause during a GPS approach, or when a failsafe is about to return? PX4 stays in Hold in both cases, so the scenarios S7a–e cannot show it. |
 | `check_ekf_gaps.py` | Tells from a PX4 flight log whether the computer kept up. If not, PX4 missed sensor samples, and the flight says nothing about the controller. |
 | `test_session.sh` | Checks that `session.sh` refuses run names that could make it delete anything but its own run folder. Takes a second and starts nothing. |
 
@@ -46,6 +47,15 @@ distrobox enter px4 -- bash -c 'source ros2_ws/env.sh && python3 tools/sitl_head
 distrobox enter px4 -- env "PX4_EXTRA_ENV=PX4_PARAM_MIS_TAKEOFF_ALT=10 PX4_PARAM_GF_MAX_HOR_DIST=80" \
     PILOT_CMD="python3 $PWD/tools/sitl_headless/check_reposition.py" \
     tools/sitl_headless/session.sh reposition "0 0 0 0 0 0" "20 -20 0.15 0 0 0"
+```
+
+```bash
+# GPS approach: Pause and failsafe on the way. Results in pilot.log. First make a copy of landing.yaml with the
+# pad's position, sim_runs/landing_gps.yaml: see "GPS approach" in ros2_ws/README.md
+L="ros2 run landing_offboard landing_offboard_node --ros-args --params-file $PWD/sim_runs/landing_gps.yaml -p use_sim_time:=true"
+distrobox enter px4 -- env PX4_EXTRA_ENV=PX4_PARAM_MIS_TAKEOFF_ALT=10 "EXTRA_CMD=$L" \
+    PILOT_CMD="python3 $PWD/tools/sitl_headless/check_approach_override.py" \
+    tools/sitl_headless/session.sh override "0 -25 0 0 0 1.5708" "0 0 0.15 0 0 0"
 ```
 
 The arguments are: run name, `DRONE_POSE` and `PAD_POSE` (both as for `start_world.sh`), then

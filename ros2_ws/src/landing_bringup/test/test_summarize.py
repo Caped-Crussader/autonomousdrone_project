@@ -114,6 +114,26 @@ def test_s7d_a_dead_landing_node_does_not_pass_as_a_silent_one():
     assert 'did not end the approach' in summarize.judge_run({'notes': [{'what': 'take over'}]}, r, d)[0]
 
 
+def test_an_approach_that_ended_by_itself_tests_no_take_over_and_no_kill():
+    # The planned event then hits a drone that just hovers: nothing is left that could go wrong.
+    d = {'outcomes': ['no_offboard']}
+    a = {'states': ['FLY_TO_PAD', 'OFF'], 'end_reason': 'no good GPS position any more', 'refused': [], 't_end': 5.0}
+    r = result(outcome='no_offboard', takeover={'t': 14.5, 'nav_state': 5, 'commands_after': 0}, approach=a)
+    assert 'before the take-over' in summarize.judge_run({'notes': [{'what': 'take over'}]}, r, d)[0]
+    r['approach'] = {**a, 'end_reason': 'PX4 is not in Hold any more', 't_end': 14.49}  # the two messages can swap
+    assert summarize.judge_run({'notes': [{'what': 'take over'}]}, r, d) == []
+    r = result(outcome='no_offboard', takeover=None, approach=a)
+    assert 'before the landing node was killed' in summarize.judge_run({'notes': [{'what': 'kill'}]}, r, d)[0]
+    r['approach'] = {**a, 'states': ['FLY_TO_PAD'], 'end_reason': None, 't_end': None}
+    assert summarize.judge_run({'notes': [{'what': 'kill'}]}, r, d) == []
+
+
+def test_a_landing_node_that_died_by_itself_always_fails():
+    r = result(outcome='timeout', approach=None)
+    reasons = summarize.judge_run({'notes': [{'what': 'landing node died'}]}, r, {'outcomes': ['timeout']})
+    assert reasons == ['the landing node died by itself']
+
+
 def test_an_unknown_rule_is_an_error():
     with pytest.raises(ValueError, match='touchdown_eror_max_m'):
         judge(result(), {'outcomes': ['landed_on_pad'], 'touchdown_eror_max_m': 0.1})

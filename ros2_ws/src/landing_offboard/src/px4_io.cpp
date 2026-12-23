@@ -1,6 +1,7 @@
 // px4_io.cpp — see px4_io.hpp (plan Task 10).
 #include "px4_io.hpp"
 
+#include <cmath>
 #include <limits>
 
 namespace landing_offboard {
@@ -90,6 +91,15 @@ px4_msgs::msg::VehicleCommand makeRequestOffboard() {
   c.param1 = 1.0f;  // custom mode
   c.param2 = 6.0f;  // OFFBOARD
   return c;
+}
+
+bool inHold(const px4_msgs::msg::VehicleStatus& s) {
+  return s.nav_state == px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LOITER && !s.failsafe;
+}
+
+std::optional<landing_core::GlobalPoint> px4Target(const px4_msgs::msg::PositionSetpointTriplet& m) {
+  if (!m.current.valid || !std::isfinite(m.current.lat) || !std::isfinite(m.current.lon)) return std::nullopt;
+  return landing_core::GlobalPoint{m.current.lat, m.current.lon, m.current.alt};
 }
 
 }  // namespace landing_offboard

@@ -261,3 +261,71 @@ TEST(Approach, DisarmingEndsItSilently) {
   EXPECT_NE(f.m.reason().find("disarmed"), std::string::npos);
   EXPECT_EQ(f.sent.size(), 1u);
 }
+
+TEST(Approach, APauseRightAfterTheStartIsNotOverridden) {
+  // Paused after 0.6 m, less than progress_min_m. Only the speed shows that the drone was on its way.
+  Flight f(cfg());
+  f.run(0.2);
+  f.flying = false;
+  f.run(60.0);
+  EXPECT_EQ(f.m.state(), ApproachState::OFF);
+  EXPECT_NE(f.m.reason().find("stopped on the way"), std::string::npos);
+  EXPECT_EQ(f.sent.size(), 1u) << "neither a new target nor a Stop";
+}
+
+TEST(Approach, AGoToAfterAnIgnoredTargetIsNotOverridden) {
+  // The target had no effect, so the operator sends the drone elsewhere: 2 m/s south, away from the pad.
+  Flight f(cfg());
+  f.run(3.0, 0.0);
+  f.run(60.0, 0.0, [](ApproachInputs& in) {
+    in.v_N = Vector3d(-2.0, 0, 0);
+    in.p_N.x() -= 2.0 * (in.t - 3.0);
+  });
+  EXPECT_EQ(f.m.state(), ApproachState::OFF);
+  EXPECT_EQ(f.sent.size(), 1u);
+}
+
+namespace {
+const GlobalPoint kHoldPoint{kLat, kLon, 130.8f}, kElsewhere{kLat + 1e-4, kLon, 130.8f};
+
+GlobalPoint padPoint(const Flight& f) {
+  const ApproachCommand& c = f.sent.front().c;
+  return {c.lat_deg, c.lon_deg, static_cast<float>(c.alt_amsl_m)};
+}
+}  // namespace
+
+TEST(Approach, ANewTargetFromSomebodyElseEndsItAtOnce) {
+  // Pause and "Go to location" in QGC leave PX4 in Hold, but change the point it reports flying to.
+  // 0.06: before PX4 has reported ours. 20.9: 0.5 m from the pad, where standing still looks like arriving.
+  // 22.4: in HANDOVER.
+  for (const double t_other : {0.06, 0.5, 10.0, 20.9, 22.4}) {
+    Flight f(cfg());
+    f.run(t_other, 3.0, [&f](ApproachInputs& in) { in.px4_target = in.t < 0.1 ? kHoldPoint : padPoint(f); });
+    const auto before = f.sent.size();
+    ASSERT_NE(f.m.state(), ApproachState::OFF) << "at " << t_other;
+    f.flying = false;
+    f.run(t_other + 0.02, 0.0, [](ApproachInputs& in) { in.px4_target = kElsewhere; });
+    EXPECT_EQ(f.m.state(), ApproachState::OFF) << "at " << t_other;
+    EXPECT_NE(f.m.reason().find("another target"), std::string::npos);
+    f.run(t_other + 100.0, 0.0, [](ApproachInputs& in) { in.px4_target = kElsewhere; });
+    EXPECT_EQ(f.sent.size(), before) << "at " << t_other;
+  }
+}
+
+TEST(Approach, GoingBackToTheHoldPointOfBeforeIsSomebodyElsesTargetToo) {
+  Flight f(cfg());
+  f.run(10.0, 3.0, [&f](ApproachInputs& in) { in.px4_target = in.t < 0.1 ? kHoldPoint : padPoint(f); });
+  f.run(10.1, 3.0, [](ApproachInputs& in) { in.px4_target = kHoldPoint; });
+  EXPECT_NE(f.m.reason().find("another target"), std::string::npos);
+  EXPECT_EQ(f.sent.size(), 1u);
+}
+
+TEST(Approach, AnUnchangedTargetMeansPx4IgnoredOurs) {
+  // Refused by the geofence: PX4 keeps reporting the old point. That is not somebody else's.
+  Flight f(cfg());
+  f.run(30.0, 0.0, [](ApproachInputs& in) { in.px4_target = kHoldPoint; });
+  ASSERT_EQ(f.sent.size(), 3u);
+  EXPECT_EQ(f.sent[1].c.kind, Kind::FlyTo);
+  EXPECT_EQ(f.sent[2].c.kind, Kind::Stop);
+  EXPECT_NE(f.m.reason().find("geofence"), std::string::npos);
+}

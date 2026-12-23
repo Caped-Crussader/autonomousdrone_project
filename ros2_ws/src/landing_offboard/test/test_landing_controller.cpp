@@ -859,3 +859,32 @@ TEST(Controller, AnApproachThatEndsAtOnceIsStillReported) {
   EXPECT_TRUE(o.approach_changed);
   EXPECT_NE(o.approach_reason.find("not in Hold"), std::string::npos);
 }
+
+TEST(Controller, AnotherPx4TargetEndsTheApproachSilently) {
+  // The operator pressed Pause in QGC 0.5 m from the pad. PX4 stays in Hold, but it reports a new target.
+  LandingController c(approachCfg());
+  c.onPx4Target({15.42734419, 73.9815321, 131.0f});
+  hold(c, 0.0, 0.5, kStart);
+  ASSERT_EQ(c.startApproach(0.5), "");
+  EXPECT_EQ(commands(hold(c, 0.5, 1.0, kStart)), 1);
+  c.onPx4Target({15.42788378, 73.98171869, 131.0f});  // ours
+  EXPECT_EQ(hold(c, 1.0, 1.5, kStart).back().approach_state, ApproachState::FLY_TO_PAD);
+  c.onPx4Target({15.42787930, 73.98171869, 131.0f});
+  const auto outs = hold(c, 1.5, 10.0, Vector3d(59.5, 20, -10));
+  EXPECT_EQ(commands(outs), 0);
+  EXPECT_EQ(outs.front().approach_state, ApproachState::OFF);
+  EXPECT_NE(outs.front().approach_reason.find("another target"), std::string::npos);
+}
+
+TEST(Controller, ALostLinkNeverSendsAStop) {
+  // Everything stops at once, and the last message was a status. The position is then the first to be too
+  // old, while that status still says Hold. The pilot may be flying by now.
+  LandingController c(approachCfg());
+  hold(c, 0.0, 0.5, kStart);
+  ASSERT_EQ(c.startApproach(0.5), "");
+  hold(c, 0.5, 1.0, kStart);
+  hold(c, 1.0, 1.02, kStart, false, true);
+  const auto outs = hold(c, 1.02, 5.0, kStart, false, false);
+  EXPECT_EQ(commands(outs), 0);
+  EXPECT_EQ(outs.back().approach_state, ApproachState::OFF);
+}

@@ -30,7 +30,8 @@ result.json:
   offboard_loss      the setpoints stopped for good while PX4 was in Offboard: the FSM state and
                      height then, hold_after_s (to PX4's Hold; null: never), height_lost_m
   approach           null, or the GPS approach: time, sensor height and distance to the pad at its
-                     start, states, end_reason, and refused: the reasons of all refused starts
+                     start, states, end_reason and its time t_end, and refused: the reasons of all
+                     refused starts
   takeover           null, or the first PX4 mode other than Hold during the approach: t, nav_state,
                      and commands_after: PX4 commands seen from 0.1 s later on (they are ours)
   final_distance_m   true horizontal distance to the pad centre at the end
@@ -136,7 +137,7 @@ class LandingRecorder:
             return None  # start-up
         if self.approach is None:
             self.approach = {'t': None, 'h_sensor_m': None, 'xy_m': None, 'states': [], 'end_reason': None,
-                             'refused': []}
+                             't_end': None, 'refused': []}
         a = self.approach
         if reason.startswith('refused: '):
             a['refused'].append(reason[len('refused: '):])
@@ -145,7 +146,7 @@ class LandingRecorder:
             a.update(t=t, h_sensor_m=self.h, xy_m=self._xy())
         a['states'].append(state)
         if state == 'OFF':
-            a['end_reason'], self.t_approach_end = reason, t
+            a['end_reason'], a['t_end'], self.t_approach_end = reason, t, t
         return {'t': t, 'state': state, 'h_sensor_m': self.h, 'xy_m': self._xy()}
 
     def on_command(self, t):

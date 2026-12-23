@@ -1566,4 +1566,43 @@ S7a's log shows what the plan asks for: one `FlyTo`, one change to `HANDOVER`, t
 the first batch the memory ran out (23 `kicad-cli` processes, 3.7 GB, not ours) and the system killed VS Code and the batch
 with it. With 5 runs per scenario, `run_scenario.py` gives up after 8 attempts. Close other programs before the batch.
 
-**Status:** Task 7 (55 flights, documentation) and the final review are still to do.
+### Code review, before the batch (2026-12-23)
+
+The one reviewer agent looked at all GPS changes **before** the 55 flights, not after them as planned: a fix in the flight
+code afterwards would have made the flights worthless. It found nothing critical, 3 important and 5 minor points. I checked
+its claims in PX4's source and in 16 recorded flights; they are right. Three of its minor points count as important here,
+because of what they would do.
+
+| Finding | Fix |
+|---|---|
+| **Pause and "Go to location" were overridden** within about the first second, after an ignored target, and in the last metre (there the drone would have *landed*) | The node reads PX4's current target (`/fmu/out/position_setpoint_triplet`). Once it is no longer ours, the approach ends silently. If that message is lost: a drone that has moved at all and then stops was stopped by somebody. |
+| **Our commands could cancel a failsafe.** With the RC lost, PX4 says Hold for 5 s before it returns. A request for Offboard in that time would have cancelled the Return, and the drone would have landed without a pilot. | Hold with `failsafe` set does not count as Hold. |
+| **S7d and S7e could pass without testing anything,** if the approach had ended by itself before the take-over or the kill | `result.json` has the end time (`approach.t_end`), and such a run fails. |
+| **S7c did not check "ends in Hold",** which the spec asks for | `nav_state_end: 4`. The plan's table does not have it. All 5 earlier S7c flights ended in Hold. |
+| **Our own failures were sorted out as invalid runs:** a crash before the planned event, or a landing node that died on the start command | Both count, and fail. |
+| **A lost link could still send one Stop,** if the last message was a status | A "Hold" that is not clearly newer than the last position is not believed once the position is too old. |
+
+13 of the 14 new tests failed before the fixes; the other one guards what already worked. All packages: 343 tests, 0 failures.
+
+**Checked with the real PX4** (`tools/sitl_headless/check_approach_override.py`, new; S7 cannot show these cases):
+
+| Check | Result |
+|---|---|
+| Pause 1 s after the start | PASS: noticed within 0.5 s, no command from our node in the 7 s after it |
+| Failsafe on the way | PASS: noticed within 0.5 s, a new start is refused, PX4 returns after 5.0 s |
+| Pause 0.8 m before the pad | PASS: noticed within 0.5 s, stays in Hold, does not land |
+| A new start after that | PASS: hands over to Offboard |
+
+It took three flights. In the first, my check asked for a drone standing still 7 s after the Pause, but PX4 overshoots
+by about 4 m when it is paused while speeding up. The check now asks where PX4 is flying to. In the second, the drone never
+left the ground: PX4 ran the motors at full power, but the commands did not reach Gazebo. Our node had sent nothing.
+
+**Rulings**
+
+1. **The review came first,** see above. *Cost:* the reviewer has not seen Task 7's documentation; it reads that at the end.
+2. **One more PX4 topic,** instead of only the "has moved" rule. *Cost if wrong:* an approach ends too early, with a message.
+3. **Two minor points stay open.** If `px4-commander` hangs during a take-over, `run_scenario.py` stops with a traceback. And if
+   6DOF locks during an approach and moves the pad's height by more than 1 m, the approach ends with "stopped on the way"
+   (not possible at 10 m, and harmless). *Cost:* a batch to restart; a confusing message.
+
+**Status:** Task 7 (55 flights, documentation) is still to do.

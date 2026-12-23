@@ -43,6 +43,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -205,13 +206,16 @@ def why_invalid(run, result, ekf_ok, gusts_done, notes=()):
         return 'no result.json'
     if not ekf_ok or result.get('rtf', 1.0) < 0.95:
         return 'overloaded computer (see ekf.log)'
+    if any(n.get('what') == 'landing node died' for n in notes):
+        return None  # our failure, whatever else did not happen because of it
     if run['approach']:
         flown, done = result.get('approach') or {}, {n.get('what') for n in notes}
         if not flown.get('states'):
             # Our node refused every start: that is its failure, so the run counts.
             return None if flown.get('refused') else 'the approach was never started (see pilot.log)'
         for key, what in (('take_over_at_s', 'take over'), ('kill_node_at_s', 'kill')):
-            if run['approach'][key] is not None and what not in done:
+            # A drone that came down before that ends the watch. That is a result, not a bad run.
+            if run['approach'][key] is not None and what not in done and result.get('touch_speed_m_s') is None:
                 return f'"{what}" did not happen'
     elif not result.get('engaged'):
         return 'Offboard was never engaged (see pilot.log)'
@@ -372,6 +376,11 @@ def read_events(log_text):
     return entered, last
 
 
+def landing_node_died(launch_log):
+    """Before we stopped or killed it."""
+    return re.search(r'\[landing_offboard_node-\d+\]: process has (died|finished)', launch_log) is not None
+
+
 def fly(run, s, out):
     """One flight; returns (gusts done, log of what was done to it)."""
     procs = Processes(out)
@@ -445,6 +454,8 @@ def fly(run, s, out):
         notes.append({'error': str(e)})
         print(f'  {e}', flush=True)
     finally:
+        if landing_node_died(procs.log('launch')) and not any(n.get('what') == 'kill' for n in notes):
+            notes.append({'what': 'landing node died'})
         procs.stop_all()
     return done, notes
 

@@ -395,6 +395,14 @@ def test_an_approach_that_ends_without_offboard_ends_the_watch():
     assert r['final_distance_m'] == pytest.approx(60.0) and r['min_sensor_height_m'] == pytest.approx(10.0)
 
 
+def test_the_end_of_the_approach_has_a_time():
+    f = climb_and_approach(watch_s=5.0)
+    t = f.t
+    f.r.on_approach(f.t, 'OFF: timeout')
+    f.run(1.0)
+    assert f.r.result()['approach']['t_end'] == t
+
+
 def test_only_refused_starts_are_reported_but_are_no_approach():
     f = Flight()
     f.r.on_approach(f.t, 'OFF: refused: PX4 is not in Hold')

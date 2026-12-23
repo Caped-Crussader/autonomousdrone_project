@@ -134,6 +134,7 @@ class LandingController {
   void onLocalPosition(double t, const LocalPosition& lp);
   void onVehicleStatus(bool armed, bool offboard_active, bool hold_active = false);
   void onLandDetected(bool landed);
+  void onPx4Target(const landing_core::GlobalPoint& target);  // where PX4 is flying to in Hold
   void onPose(double now, const landing_core::PoseSample& s);      // s.t = message stamp
   void onBearing(double now, const landing_core::BearingSample& b);  // ids other than bearing_id ignored
   std::string startApproach(double now);  // "" = started, else the reason for refusing
@@ -172,6 +173,7 @@ class LandingController {
   std::optional<LocalPosition> lp_last_;
   std::optional<double> t_last_call_;
   std::optional<double> t_lpos_, t_status_;  // when lp_last_ and the PX4 status arrived
+  std::optional<landing_core::GlobalPoint> px4_target_;
   bool armed_ = false, offboard_ = false, hold_ = false, landed_ = false;
   std::optional<double> home_z_N_;          // local z when PX4 armed on the ground
   std::optional<double> pad_z_N_;           // from 6DOF, this flight

@@ -12,3 +12,4 @@ approach:
 pass:
   outcomes: [exited]
   min_sensor_height_m: 8.5
+  nav_state_end: 4           # Hold

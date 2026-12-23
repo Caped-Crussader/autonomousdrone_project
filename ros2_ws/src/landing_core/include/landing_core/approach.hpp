@@ -9,7 +9,9 @@
 //  - Commands are sent only while PX4 is in Hold: each of them changes PX4's mode, so a late one
 //    would take control away from a pilot who has just taken over.
 //  - FlyTo is sent once, and once more only if the drone has not moved at all.
-//  - A drone that stops on the way was stopped by somebody: say so, send nothing.
+//  - Pause and "Go to location" in QGC leave PX4 in Hold, but give it another target. PX4 reports
+//    its target: once that is no longer ours, somebody else is flying. Say so, send nothing.
+//  - If that report got lost: a drone that stops on the way was stopped by somebody, too.
 //  - After any end, only a new start command starts it again.
 //
 // Positions and velocities are PX4's local NED; z points down.
@@ -47,13 +49,25 @@ struct ApproachConfig {
   bool approach_auto_offboard = true;           // false: end on arrival, in Hold
 };
 
+// A point as PX4 takes and reports it: degrees, and metres above sea level in single precision.
+// PX4 passes the numbers on unchanged, so == tells whether a target is ours.
+struct GlobalPoint {
+  double lat_deg = 0.0, lon_deg = 0.0;
+  float alt_amsl_m = 0.0f;
+  bool operator==(const GlobalPoint& o) const {
+    return lat_deg == o.lat_deg && lon_deg == o.lon_deg && alt_amsl_m == o.alt_amsl_m;
+  }
+};
+
 struct ApproachInputs {
   double t = 0.0;
-  bool armed = false, landed = false, hold_active = false, offboard_active = false;
+  bool armed = false, landed = false, offboard_active = false;
+  bool hold_active = false;  // in Hold because somebody chose it, not because of a failsafe
   bool position_ok = false;  // valid, global, not dead-reckoning, fresh
   double eph_m = 0.0, ref_lat_deg = 0.0, ref_lon_deg = 0.0, ref_alt_m = 0.0;
   Eigen::Vector3d p_N = Eigen::Vector3d::Zero(), v_N = Eigen::Vector3d::Zero();
   std::optional<double> pad_z_N;  // local z of the pad top; nullopt: unknown
+  std::optional<GlobalPoint> px4_target;  // where PX4 last said it is flying to; nullopt: unknown
 };
 
 struct ApproachCommand {
@@ -78,7 +92,8 @@ class ApproachManager {
   std::optional<ApproachCommand> stepHandover(const ApproachInputs& in);
   bool gpsGood(const ApproachInputs& in) const;
   Eigen::Vector3d target(const ApproachInputs& in) const;  // local NED; needs pad_z_N
-  ApproachCommand flyTo(const ApproachInputs& in) const;
+  ApproachCommand flyTo(const ApproachInputs& in);
+  bool hasAnotherTarget(const ApproachInputs& in);  // PX4 is flying to somebody else's
   std::optional<ApproachCommand> end(const std::string& reason);         // silently
   std::optional<ApproachCommand> stopAndEnd(const std::string& reason);  // stop the drone first
 
@@ -87,7 +102,10 @@ class ApproachManager {
   std::string reason_;
   double t_start_ = 0.0;
   int targets_sent_ = 0;
-  bool progressed_ = false;                // has come closer since the start
+  GlobalPoint sent_;                       // our target
+  std::optional<GlobalPoint> before_;      // PX4's when we sent ours
+  bool accepted_ = false;                  // PX4 has reported ours
+  bool moved_ = false;                     // the drone was on its way
   double closest_m_ = 0.0;                 // distance at the last progress
   double t_progress_ = 0.0;
   std::optional<double> t_arrived_;        // inside the arrival limits since

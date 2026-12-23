@@ -4,7 +4,8 @@
 // and the PX4 messages come from px4_io (test_px4_io). This file only converts messages:
 //   in:  /falcon/pose6dof, /falcon/relative_angles             (SensorDataQoS)
 //        /fmu/out/vehicle_status_v1, vehicle_local_position_v1,
-//        vehicle_attitude, vehicle_land_detected                (SensorDataQoS)
+//        vehicle_attitude, vehicle_land_detected,
+//        position_setpoint_triplet                              (SensorDataQoS)
 //        PX4 data are stamped on receipt (now()); their own timestamps use another clock.
 //   out: /fmu/in/offboard_control_mode + /fmu/in/trajectory_setpoint every tick (50 Hz, ROS
 //        clock: sim time in SITL), in every state; /fmu/in/vehicle_command for PX4 Hold /
@@ -30,6 +31,7 @@
 #include <falcon_interfaces/msg/relative_angle_collection.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <px4_msgs/msg/offboard_control_mode.hpp>
+#include <px4_msgs/msg/position_setpoint_triplet.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
 #include <px4_msgs/msg/vehicle_attitude.hpp>
 #include <px4_msgs/msg/vehicle_command.hpp>
@@ -83,8 +85,13 @@ class LandingOffboardNode : public rclcpp::Node {
         "/fmu/out/vehicle_status_v1", sensor_qos, [this](px4_msgs::msg::VehicleStatus::ConstSharedPtr m) {
           ctrl_.onVehicleStatus(m->arming_state == px4_msgs::msg::VehicleStatus::ARMING_STATE_ARMED,
                                 m->nav_state == px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_OFFBOARD,
-                                m->nav_state == px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LOITER);
+                                landing_offboard::inHold(*m));
           nav_state_ = m->nav_state;
+        });
+    sub_target_ = create_subscription<px4_msgs::msg::PositionSetpointTriplet>(
+        "/fmu/out/position_setpoint_triplet", sensor_qos,
+        [this](px4_msgs::msg::PositionSetpointTriplet::ConstSharedPtr m) {
+          if (const auto target = landing_offboard::px4Target(*m)) ctrl_.onPx4Target(*target);
         });
     sub_lpos_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
         "/fmu/out/vehicle_local_position_v1", sensor_qos,
@@ -360,6 +367,7 @@ class LandingOffboardNode : public rclcpp::Node {
   rclcpp::Subscription<falcon_interfaces::msg::Pose6Dof>::SharedPtr sub_pose_;
   rclcpp::Subscription<falcon_interfaces::msg::RelativeAngleCollection>::SharedPtr sub_angles_;
   rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr sub_status_;
+  rclcpp::Subscription<px4_msgs::msg::PositionSetpointTriplet>::SharedPtr sub_target_;
   rclcpp::Subscription<px4_msgs::msg::VehicleLocalPosition>::SharedPtr sub_lpos_;
   rclcpp::Subscription<px4_msgs::msg::VehicleAttitude>::SharedPtr sub_att_;
   rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr sub_land_;

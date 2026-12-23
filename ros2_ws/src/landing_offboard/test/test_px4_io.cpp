@@ -124,3 +124,31 @@ TEST(Px4Io, RequestOffboardParams) {
   EXPECT_EQ(c.timestamp, 0u);
   expectCommandIds(c);
 }
+
+TEST(Px4Io, AFailsafeThatStillHoldsIsNotHold) {
+  // For COM_FAIL_ACT_T (5 s) PX4 holds before it returns, and any mode request then cancels the Return.
+  px4_msgs::msg::VehicleStatus s;
+  s.nav_state = px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LOITER;
+  EXPECT_TRUE(inHold(s));
+  s.failsafe = true;
+  EXPECT_FALSE(inHold(s));
+  s.failsafe = false;
+  s.nav_state = px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_POSCTL;
+  EXPECT_FALSE(inHold(s));
+}
+
+TEST(Px4Io, Px4TargetIsExactlyWhatFlyToSent) {
+  const auto c = makeFlyTo(15.42788378, 73.98171869, 130.9, 3.0);
+  px4_msgs::msg::PositionSetpointTriplet m;
+  m.current.valid = true;
+  m.current.lat = c.param5;  // PX4 copies them
+  m.current.lon = c.param6;
+  m.current.alt = c.param7;
+  const landing_core::GlobalPoint sent{15.42788378, 73.98171869, static_cast<float>(130.9)};
+  ASSERT_TRUE(px4Target(m));
+  EXPECT_TRUE(*px4Target(m) == sent);
+  m.current.alt += 0.5f;
+  EXPECT_FALSE(*px4Target(m) == sent);
+  m.current.valid = false;  // e.g. in Offboard: PX4 has no such target
+  EXPECT_FALSE(px4Target(m));
+}

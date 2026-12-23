@@ -184,6 +184,26 @@ def test_which_approach_runs_count(tmp_path):
     assert why_({'states': [], 'refused': ['no good GPS position']}, [], complete=False, outcome='timeout') is None
 
 
+def test_our_own_failures_are_not_sorted_out_as_invalid(tmp_path):
+    s = scenario(tmp_path, approach={'pad_error_m': [[0, 0]], 'watch_s': 40, 'take_over_at_s': 15})
+    run, started = rs.plan_run(s, 0, 0), {'states': ['FLY_TO_PAD'], 'refused': []}
+    base = {**LANDED, 'outcome': 'no_offboard', 'engaged': None, 'approach': started}
+    # It came down before the pilot was to take over: that ends the watch, so the take-over never happens.
+    assert rs.why_invalid(run, {**base, 'touch_speed_m_s': 0.6}, True, 0, []) is None
+    assert 'take over' in rs.why_invalid(run, {**base, 'touch_speed_m_s': None}, True, 0, [])
+    # The landing node died on the start command, so no approach was ever seen.
+    died = [{'what': 'landing node died'}, {'error': 'the pilot gave up'}]
+    assert rs.why_invalid(run, {**base, 'approach': None, 'complete': False}, True, 0, died) is None
+    assert rs.why_invalid(run, {**base, 'approach': None}, False, 0, died) is not None  # overloaded: still invalid
+
+
+def test_the_launch_log_tells_when_the_landing_node_died():
+    log = '[INFO] [landing_offboard_node-3]: process started with pid [7]\n'
+    assert not rs.landing_node_died(log)
+    assert not rs.landing_node_died(log + '[ERROR] [MicroXRCEAgent-4]: process has died [pid 8, exit code -2]\n')
+    assert rs.landing_node_died(log + '[ERROR] [landing_offboard_node-3]: process has died [pid 7, exit code -11]\n')
+
+
 def test_the_pad_position_goes_to_the_landing_node_only(tmp_path):
     out = tmp_path / 'params.yaml'
     rs.write_params(LANDING_YAML, {}, str(out), {'pad_lat_deg': 1.5})
@@ -301,7 +321,7 @@ def test_s7_scenarios_are_set_up_as_the_plan_says():
         's7a_approach': (700, here, on_pad),
         's7b_approach_5m_off': (720, {'pad_error_m': [[5, 0], [0, 5], [-5, 0], [0, -5]]}, on_pad),
         's7c_approach_30m_off': (740, {'pad_error_m': [[30, 0], [0, 30], [-30, 0], [0, -30]]},
-                                 {'outcomes': ['exited'], 'min_sensor_height_m': 8.5}),
+                                 {'outcomes': ['exited'], 'min_sensor_height_m': 8.5, 'nav_state_end': 4}),  # spec 7: in Hold
         's7d_approach_take_over': (760, {**here, 'watch_s': 40, 'take_over_at_s': [3, 15]},
                                    {'outcomes': ['no_offboard'], 'nav_state_end': 5, 'max_commands_after_takeover': 0}),
         's7e_approach_node_kill': (780, {**here, 'watch_s': 45, 'kill_node_at_s': [3, 15]},

@@ -129,7 +129,7 @@ latest results are in [`sim_runs/README.md`](../sim_runs/README.md).
 distrobox enter px4
 source ros2_ws/env.sh
 ros2 run landing_bringup run_scenario.py s1_nominal --runs 1 --out sim_runs/try1    # one landing, about 1 minute
-ros2 run landing_bringup run_scenario.py s1_nominal                                 # all 20, about 20 minutes
+ros2 run landing_bringup run_scenario.py s1_nominal                                 # all 10, about 10 minutes
 ros2 run landing_bringup summarize.py sim_runs/s1_nominal                           # show the verdict again
 ```
 

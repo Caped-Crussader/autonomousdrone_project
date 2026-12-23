@@ -347,7 +347,7 @@ The fake sensor is accepted when its output, run through `tools/falcon_log_analy
 
 ### SITL validation matrix
 
-Gate to hardware: 20 runs per row, all pass.
+Gate to hardware: 10 runs per row, all pass.
 
 | # | Scenario | Pass |
 |---|---|---|

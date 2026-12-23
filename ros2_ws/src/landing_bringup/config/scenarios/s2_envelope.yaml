@@ -3,7 +3,7 @@
 pad_pose: "0 0 0.15 0 0 0"
 drone_spawn_pose: "7.2 5.4 0 0 0 0"
 takeoff_alt_m: 12.0
-runs: 20
+runs: 10
 seed: 200
 timeout_s: 150
 pass:

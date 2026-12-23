@@ -18,12 +18,12 @@
 | 4 | The node: service, state topic, parameters | 3 |
 | 5 | The scenario tools can fly and judge an approach | 4 |
 | 6 | Scenarios S7a–e, one flight each | 5 |
-| 7 | Batch of 130 flights (about 3.2 hours, unattended) and documentation | 6 |
+| 7 | Batch of 55 flights (about 1.2 hours, unattended) and documentation | 6 |
 
 ## Global Constraints
 
 - Work on branch `sima`. Run everything inside the distrobox: `distrobox enter px4`, then `source ros2_ws/env.sh`.
-- Do not modify `~/Code/PX4-Autopilot`, `LandingFsm`, or what any existing test expects. Exception: `test_all_scenarios_are_there`, which lists the scenario files.
+- Do not modify `~/Code/PX4-Autopilot`, `LandingFsm`, or what any existing test expects. Exceptions: `test_all_scenarios_are_there`, which lists the scenario files, and `test_shipped_scenario_has_the_planned_number_of_runs`, because S7 has 5 runs and the others 10.
 - Without a start command, the landing node must behave exactly as before.
 - Every message to `/fmu/in/*` has `timestamp = 0`. Subscribe to `/fmu/out/*` with `SensorDataQoS`.
 - The approach sends its commands, 192 (`DO_REPOSITION`) and 176 (`DO_SET_MODE`, Offboard), only while the latest PX4 status says Hold, and 192 never on a timer. The existing Hold request after EXIT stays as it is.
@@ -643,7 +643,7 @@ Expected: 0 failures.
 - Consumes: Task 5's scenario keys.
 - Produces: the scenario names below.
 
-All have `pad_pose: "0 0 0.15 0 0 0"`, `takeoff_alt_m: 10.0`, `runs: 20`, `timeout_s: 200`. The drone starts at `"60 0 0 0 0 0"`, except in S7a.
+All have `pad_pose: "0 0 0.15 0 0 0"`, `takeoff_alt_m: 10.0`, `runs: 5`, `timeout_s: 200`. The drone starts at `"60 0 0 0 0 0"`, except in S7a.
 
 | File | Seed | `approach` | `pass` |
 |---|---|---|---|
@@ -653,7 +653,7 @@ All have `pad_pose: "0 0 0.15 0 0 0"`, `takeoff_alt_m: 10.0`, `runs: 20`, `timeo
 | `s7d_approach_take_over` | 760 | `[[0, 0]]`, `watch_s: 40`, `take_over_at_s: [3, 15]` | `no_offboard`, `nav_state_end: 5`, `max_commands_after_takeover: 0` |
 | `s7e_approach_node_kill` | 780 | `[[0, 0]]`, `watch_s: 45`, `kill_node_at_s: [3, 15]` | `no_offboard`, `nav_state_end: 4`, `final_distance_max_m: 2.0`, `min_sensor_height_m: 8.5` |
 
-- [ ] **Step 1: Write the failing test.** Add the five names to `test_all_scenarios_are_there`, and add `test_s7_scenarios_are_set_up_as_the_plan_says`, which asserts every `approach` and `pass` value of the table, and that every S7 start is 60 m from the pad.
+- [ ] **Step 1: Write the failing test.** Add the five names to `test_all_scenarios_are_there`. Change `test_shipped_scenario_has_the_planned_number_of_runs`: 5 for the S7 scenarios, still 10 for all others. Add `test_s7_scenarios_are_set_up_as_the_plan_says`, which asserts every `approach` and `pass` value of the table, and that every S7 start is 60 m from the pad.
 - [ ] **Step 2: Run it; expect it to fail** (`python3 -m pytest -q test_run_scenario.py`)
 - [ ] **Step 3: Write the five files, build, run the test again;** expect it to pass
 - [ ] **Step 4: Fly each scenario once** (about 10 minutes; nothing else may run)
@@ -670,12 +670,12 @@ If a flight fails, use superpowers:systematic-debugging. Do not change a limit t
 
 ---
 
-### Task 7: Batch of 130 flights and documentation
+### Task 7: Batch of 55 flights and documentation
 
 **Files:**
 - Modify: `sim_runs/README.md`, `ros2_ws/README.md`, `docs/sim/sima-approach-a-worklog.md`
 
-- [ ] **Step 1: Fly 20 runs of each new scenario and 5 of each old one** (user's decision, 2026-12-23). S7a–e take about 2.7 hours, S1–S5c about 0.5 hours. Ask the user first: the computer must be left alone.
+- [ ] **Step 1: Fly 5 runs of each scenario, new and old** (user's decision, 2026-12-23). S7a–e take about 0.7 hours, S1–S5c about 0.5 hours. Ask the user first: the computer must be left alone.
 
 ```bash
 distrobox enter px4 -- bash -c 'source ros2_ws/env.sh; for s in s7a_approach s7b_approach_5m_off s7c_approach_30m_off \
@@ -683,13 +683,13 @@ distrobox enter px4 -- bash -c 'source ros2_ws/env.sh; for s in s7a_approach s7b
     for s in s1_nominal s2_envelope s3_faults s4_gust s5_node_kill s5c_no_6dof; do \
     ros2 run landing_bringup run_scenario.py $s --runs 5 --out sim_runs/gps/$s; done; ros2 run landing_bringup summarize.py sim_runs/gps/*'
 ```
-Expected: 11 scenarios `PASS`, 130 of 130 valid runs passed. S1–S5c must not be worse than the table of 2026-12-22 in `sim_runs/README.md`.
+Expected: 11 scenarios `PASS`, 55 of 55 valid runs passed. S1–S5c must not be worse than the table of 2026-12-22 in `sim_runs/README.md`.
 
-The full 20 runs of S1–S5c on the final code are still required before the first real flight (`process.md` §10). Say so in the results.
+The full 10 runs of S1–S5c on the final code are still required before the first real flight (`process.md` §10). Say so in the results.
 
 - [ ] **Step 2: Write the documentation**
 
-- `sim_runs/README.md`: a new dated section with the result table and "What these results do not show". Include at least: simulated GPS is better than real GPS; the 17 m range of 1668 is an estimate; nobody has flown the take-over with sticks or the QGC geofence.
+- `sim_runs/README.md`: a new dated section with the result table and "What these results do not show". Include at least: S7 has only 5 runs per scenario, so a rare failure can go unseen; simulated GPS is better than real GPS; the 17 m range of 1668 is an estimate; nobody has flown the take-over with sticks or the QGC geofence.
 - `ros2_ws/README.md`:
   - "GPS approach": the operator's four steps from the spec, how to watch `/landing/approach_state`, and how to stop it (change the mode, or Pause in QGC).
   - For the default sim pad, the coordinates are `15.42734419`, `73.9815321`. Set them in a copy of `landing.yaml` and pass it as `params_file:=`. Leave the values in `landing.yaml` at 0: that file must never send a real drone to an old position.

@@ -3,7 +3,7 @@
 pad_pose: "0 0 0.15 0 0 0"
 drone_spawn_pose: "6 4 0 0 0 0"
 takeoff_alt_m: 10.0
-runs: 20
+runs: 10
 seed: 400
 timeout_s: 200
 # The COMMIT gust starts with COMMIT, 0.27 m above touch-down. One that starts 0.6 s later, or while

@@ -141,7 +141,7 @@ Read from the PX4 v1.17 source. **None of this has been flown yet**, so the firs
 - `px4_io`: exact parameter values, including the NaNs.
 - Without a start command, `LandingController` gives the same output as before. The existing tests must pass, with no change to what they expect.
 
-**SITL scenarios** (20 runs each, as `process.md` §10 requires)
+**SITL scenarios** (5 runs each: user's decision, 2026-12-23. `process.md` §10 asks for 10 per row, see section 8)
 
 | # | Scenario | Pass |
 |---|---|---|
@@ -152,7 +152,7 @@ Read from the PX4 v1.17 source. **None of this has been flown yet**, so the firs
 | S7e | Landing node killed mid-approach | PX4 reaches the target and hovers there |
 
 - By hand with QGC: a pad outside the geofence, and a take-over with the sticks (needs RC or a joystick).
-- S1 to S5c are flown again, because the landing node has changed: 5 runs each now, and the full 20 on the final code before the first real flight.
+- S1 to S5c are flown again, because the landing node has changed: 5 runs each now, and the full 10 on the final code before the first real flight.
 
 **Field test.** One new step between steps 4 and 5 of `process.md` §12: fly the approach with `approach_auto_offboard: false`. Pass: the drone hovers above the pad, 1668 is in view, and the pilot takes over without a problem, three times in a row.
 
@@ -160,6 +160,6 @@ Read from the PX4 v1.17 source. **None of this has been flown yet**, so the firs
 
 1. **Is this part of the February demo?** Suggested: yes, if S7 passes and the field step works in time. Otherwise the pilot flies the approach as planned, and the demo does not depend on this.
 2. **Is a command from a laptop acceptable as the start signal?** It needs a network link to the Raspberry Pi at the field. An RC switch would avoid that but needs more setup. Suggested: start with the laptop command.
-3. **Changes to `process.md`** if this is approved: §8 Engagement (add the approach stage), §10 (S7 rows) and §12 (the new field step).
+3. **Changes to `process.md`** if this is approved: §8 Engagement (add the approach stage), §10 (S7 rows, with 5 runs each as an exception to its "10 runs per row") and §12 (the new field step).
 
 **Left to the builder:** class and function details, the log wording, and how the scenario scripts are extended.

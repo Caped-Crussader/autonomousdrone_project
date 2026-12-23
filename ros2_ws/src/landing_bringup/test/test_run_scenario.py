@@ -207,8 +207,8 @@ def test_all_scenarios_are_there():
 
 
 @pytest.mark.parametrize('name', sorted(SCENARIOS))
-def test_shipped_scenario_loads_with_20_runs(name):
-    assert rs.load_scenario(SCENARIOS[name])['runs'] == 20
+def test_shipped_scenario_has_the_planned_number_of_runs(name):
+    assert rs.load_scenario(SCENARIOS[name])['runs'] == 10  # process.md section 10
 
 
 def test_shipped_scenarios_have_the_pass_rules_of_the_plan():

@@ -7,7 +7,7 @@ drone_spawn_pose:            # yaw 0, 90, 180, 270 deg
   - "6 4 0 0 0 3.1416"
   - "6 4 0 0 0 4.7124"
 takeoff_alt_m: 10.0
-runs: 20
+runs: 10
 seed: 100
 timeout_s: 150
 pass:

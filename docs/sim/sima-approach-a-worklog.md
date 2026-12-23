@@ -1476,3 +1476,15 @@ reviewer agent checks all the GPS changes at the end.
 | `status_rate` | PASS: longest gap between two status messages 0.50 s |
 
 The computer kept up (longest estimator cycle 16 ms). No deviations from the plan.
+
+### Task 2: `ApproachManager` in `landing_core`
+
+`approach.hpp` and `approach.cpp`: start checks, states, arrival, progress, and which command to send when. No ROS.
+Without the header the build failed as expected; with it, `landing_core` has 99 tests, 0 failures, 16 of them in `test_approach`.
+
+**Rulings**
+
+1. **Disarming ends the approach without a command.** The plan does not mention it. PX4 can still say Hold after a
+   disarm, and a target sent then would wait for the next flight. One extra test, `DisarmingEndsItSilently`.
+   *Cost if wrong:* none, a disarmed drone cannot approach anything.
+2. **An unknown pad altitude on the way stops the drone,** like bad GPS. *Cost:* none, it cannot normally happen in flight.

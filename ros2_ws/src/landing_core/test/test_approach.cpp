@@ -251,3 +251,13 @@ TEST(Approach, ANewStartAfterAFailureStartsClean) {
   EXPECT_EQ(f.sent[1].c.kind, Kind::FlyTo);
   EXPECT_EQ(f.sent[2].c.kind, Kind::Stop);
 }
+
+TEST(Approach, DisarmingEndsItSilently) {
+  // Disarmed on the ground, PX4 can still say Hold. A target sent now would wait for the next flight.
+  Flight f(cfg());
+  f.run(2.0, 0.0);
+  f.run(20.0, 0.0, [](ApproachInputs& in) { in.armed = false; });
+  EXPECT_EQ(f.m.state(), ApproachState::OFF);
+  EXPECT_NE(f.m.reason().find("disarmed"), std::string::npos);
+  EXPECT_EQ(f.sent.size(), 1u);
+}

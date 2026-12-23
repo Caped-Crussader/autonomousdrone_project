@@ -70,6 +70,7 @@ The service refuses, and says why, unless all of these are true:
 | PX4 leaves Hold for any mode we did not ask for (pilot, RC loss, low battery, geofence) | `OFF`. **Send nothing.** |
 | ◆ PX4 holds because of a failsafe (RC lost, battery low): it does that for `COM_FAIL_ACT_T` (5 s) before it returns | `OFF`. **Send nothing:** PX4 would take any command from us as "the pilot has taken over", and cancel the Return. |
 | ◆ PX4 reports a target that is not ours (Pause or "Go to location" in QGC) | `OFF`. **Send nothing.** This also works just before the pad, where standing still looks like arriving. |
+| ◆ On arrival, PX4 has never reported our target | `OFF`, staying in Hold: we would not notice a Pause here, so the node must not go on to the landing by itself. |
 | GPS quality falls below the start limit | Stop the drone, then `OFF` |
 | ✎ The target has no effect: the drone is not `progress_min_m` closer after `progress_timeout_s` | Send the target once more. If there is still no progress after the same time again: stop, then `OFF`. The usual cause is a target outside the geofence. |
 | ✎ The drone was on its way (◆ 1 m closer, or ever faster than `arrival_speed_m_s`), but has not come closer for `progress_timeout_s` | `OFF`. **Send nothing.** An operator who presses Pause or "Go to location" in QGC leaves PX4 in Hold, so a new target or a stop from us would override them. |

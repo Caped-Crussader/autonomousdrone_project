@@ -139,6 +139,8 @@ std::optional<ApproachCommand> ApproachManager::stepFlyToPad(const ApproachInput
     if (!t_arrived_) t_arrived_ = in.t;
     if (in.t - *t_arrived_ >= c_.arrival_hold_s - kEps) {
       if (!c_.approach_auto_offboard) return end("arrived, staying in Hold");
+      // Without its report we would not see that somebody has pressed Pause here.
+      if (!accepted_) return end("PX4 did not confirm our target, staying in Hold");
       state_ = ApproachState::HANDOVER;
       t_handover_ = in.t;
     }

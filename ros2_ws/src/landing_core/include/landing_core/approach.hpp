@@ -11,7 +11,8 @@
 //  - FlyTo is sent once, and once more only if the drone has not moved at all.
 //  - Pause and "Go to location" in QGC leave PX4 in Hold, but give it another target. PX4 reports
 //    its target: once that is no longer ours, somebody else is flying. Say so, send nothing.
-//  - If that report got lost: a drone that stops on the way was stopped by somebody, too.
+//  - If that report got lost: a drone that stops on the way was stopped by somebody, too. And
+//    without any report of our target, the approach ends above the pad, in Hold.
 //  - After any end, only a new start command starts it again.
 //
 // Positions and velocities are PX4's local NED; z points down.

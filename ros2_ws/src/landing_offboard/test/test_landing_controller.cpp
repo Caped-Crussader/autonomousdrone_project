@@ -798,6 +798,7 @@ TEST(Controller, ApproachHandsOverToTheLandingFsm) {
   hold(c, 0.0, 0.5, kStart);
   ASSERT_EQ(c.startApproach(0.5), "");
   EXPECT_EQ(commands(hold(c, 0.5, 1.0, kStart)), 1);
+  c.onPx4Target({15.42788378, 73.98171869, 131.0f});  // PX4 confirms our target
   const auto outs = hold(c, 1.0, 2.1, kAbovePad);
   ASSERT_TRUE(outs.back().approach_state == ApproachState::HANDOVER);
   EXPECT_EQ(outs.back().state, State::IDLE);

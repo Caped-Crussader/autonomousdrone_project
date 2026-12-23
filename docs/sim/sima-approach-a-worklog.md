@@ -1582,7 +1582,7 @@ because of what they would do.
 | **Our own failures were sorted out as invalid runs:** a crash before the planned event, or a landing node that died on the start command | Both count, and fail. |
 | **A lost link could still send one Stop,** if the last message was a status | A "Hold" that is not clearly newer than the last position is not believed once the position is too old. |
 
-13 of the 14 new tests failed before the fixes; the other one guards what already worked. All packages: 343 tests, 0 failures.
+13 of the 14 new tests failed before the fixes; the other one guards what already worked. All packages: 344 tests, 0 failures.
 
 **Checked with the real PX4** (`tools/sitl_headless/check_approach_override.py`, new; S7 cannot show these cases):
 
@@ -1596,6 +1596,12 @@ because of what they would do.
 It took three flights. In the first, my check asked for a drone standing still 7 s after the Pause, but PX4 overshoots
 by about 4 m when it is paused while speeding up. The check now asks where PX4 is flying to. In the second, the drone never
 left the ground: PX4 ran the motors at full power, but the commands did not reach Gazebo. Our node had sent nothing.
+
+**One more fix, from the automatic security check of the commit:** if PX4 never reports its target at all, for example because
+the firmware does not publish it, a Pause just before the pad would have gone unnoticed again. Now the approach then ends above
+the pad, in Hold, and says "PX4 did not confirm our target". New test: `WithoutPx4sConfirmationItStaysInHold` (failed first).
+In the older tests, the simulated PX4 now reports its target like the real one; what they expect is unchanged. What remains: one
+lost message, exactly when somebody presses Pause within the last metre. **Changing the mode always works.**
 
 **Rulings**
 

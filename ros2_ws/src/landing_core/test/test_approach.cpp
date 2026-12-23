@@ -55,6 +55,10 @@ struct Flight {
       in.v_N = flying && r.norm() > 0.05 ? Vector3d(r.normalized() * speed) : Vector3d::Zero();
       in.p_N += in.v_N * 0.02;
       ApproachInputs now = in;
+      if (flying && reports) {  // PX4 has accepted our target, and says so
+        const ApproachCommand& c = sent.back().c;
+        now.px4_target = GlobalPoint{c.lat_deg, c.lon_deg, static_cast<float>(c.alt_amsl_m)};
+      }
       if (change) change(now);
       if (const auto c = m.step(now)) {
         sent.push_back({in.t, *c});
@@ -69,7 +73,7 @@ struct Flight {
   }
   ApproachInputs in = hover();
   ApproachManager m;
-  bool flying = false;
+  bool flying = false, reports = true;
   std::vector<Sent> sent;
 };
 
@@ -310,6 +314,17 @@ TEST(Approach, ANewTargetFromSomebodyElseEndsItAtOnce) {
     f.run(t_other + 100.0, 0.0, [](ApproachInputs& in) { in.px4_target = kElsewhere; });
     EXPECT_EQ(f.sent.size(), before) << "at " << t_other;
   }
+}
+
+TEST(Approach, WithoutPx4sConfirmationItStaysInHold) {
+  // No report of PX4's target ever arrives, e.g. because the firmware does not publish it. Then a Pause just
+  // before the pad would go unnoticed, so the node must not go on to the landing by itself.
+  Flight f(cfg());
+  f.reports = false;
+  f.run(60.0);
+  EXPECT_EQ(f.m.state(), ApproachState::OFF);
+  EXPECT_NE(f.m.reason().find("did not confirm"), std::string::npos);
+  EXPECT_EQ(f.sent.size(), 1u) << "no Offboard, no Stop";
 }
 
 TEST(Approach, GoingBackToTheHoldPointOfBeforeIsSomebodyElsesTargetToo) {

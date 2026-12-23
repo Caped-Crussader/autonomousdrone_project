@@ -19,6 +19,9 @@ import rclpy
 import yaml
 from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 PKG = sys.argv[1]
 LAUNCH = os.path.join(PKG, 'launch', 'sim.launch.py')
@@ -113,6 +116,29 @@ class Bench:
         got = self.params(node, want)
         return {k: (got.get(k), v) for k, v in want.items() if not same(got.get(k), v)}
 
+    def call_trigger(self, service, timeout_s=15.0):
+        """(success, message) of a std_srvs/Trigger service; (None, why) if it does not answer."""
+        cli = self.node.create_client(Trigger, service)
+        try:
+            if not cli.wait_for_service(timeout_sec=timeout_s):
+                return None, 'no such service'
+            fut = cli.call_async(Trigger.Request())
+            rclpy.spin_until_future_complete(self.node, fut, timeout_sec=timeout_s)
+            return (fut.result().success, fut.result().message) if fut.done() else (None, 'no answer')
+        finally:
+            self.node.destroy_client(cli)
+
+    def latched_string(self, topic, timeout_s=15.0):
+        """The last message of a transient-local std_msgs/String topic, also if it was sent earlier."""
+        got = []
+        sub = self.node.create_subscription(String, topic, lambda m: got.append(m.data),
+                                            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        deadline = time.monotonic() + timeout_s
+        while not got and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.2)
+        self.node.destroy_subscription(sub)
+        return got[-1] if got else None
+
 
 def part_plain(b):
     """No arguments: everything runs, on sim time, with the values of landing.yaml."""
@@ -181,8 +207,20 @@ def part_defaults(b):
           bool(b.y[FAKE]) and not wrong, f'(default, landing.yaml): {wrong}')
 
 
+def part_approach(b):
+    """The start service answers, and says why it refuses. No PX4 here, so nothing may start."""
+    run = b.run('ros2', 'launch', LAUNCH)
+    before = b.latched_string('/landing/approach_state')
+    check('approach_state is OFF from the start', before == 'OFF', repr(before))
+    ok, message = b.call_trigger('/landing/start_approach')
+    check('start_approach is refused without PX4', ok is False and 'not armed' in message, repr((ok, message)))
+    state = b.latched_string('/landing/approach_state')
+    check('the refusal is on /landing/approach_state', state == 'OFF: refused: the drone is not armed', repr(state))
+    run.stop()
+
+
 PARTS = {'plain': part_plain, 'arguments': part_arguments, 'bad_argument': part_bad_argument,
-         'defaults': part_defaults}
+         'defaults': part_defaults, 'approach': part_approach}
 
 if len(sys.argv) > 2:
     with tempfile.TemporaryDirectory() as tmp_dir:

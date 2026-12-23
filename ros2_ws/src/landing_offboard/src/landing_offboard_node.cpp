@@ -9,6 +9,10 @@
 //   out: /fmu/in/offboard_control_mode + /fmu/in/trajectory_setpoint every tick (50 Hz, ROS
 //        clock: sim time in SITL), in every state; /fmu/in/vehicle_command for PX4 Hold /
 //        disarm; /landing/state (on change, transient local); /landing/pad_rel (50 Hz, NED).
+//   GPS approach: the service /landing/start_approach (std_srvs/Trigger) starts it, or refuses and
+//        says why; /landing/approach_state (on change, transient local) is FLY_TO_PAD, HANDOVER,
+//        OFF, "OFF: <why it ended>" or "OFF: refused: <why>"; its commands go to
+//        /fmu/in/vehicle_command, too.
 // Parameters: every GateConfig / EstimatorConfig / FsmConfig field under its own name, plus
 // the wrapper's (see ControllerConfig), normally from landing_bringup/config/landing.yaml.
 // They are read once at start-up and are read-only; an unknown name (a typo in the YAML) is
@@ -33,12 +37,15 @@
 #include <px4_msgs/msg/vehicle_local_position.hpp>
 #include <px4_msgs/msg/vehicle_status.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/trigger.hpp>
 
 #include "landing_controller.hpp"
 #include "px4_io.hpp"
 
 namespace {
 
+using landing_core::ApproachCommand;
+using landing_core::ApproachState;
 using landing_core::Command;
 using landing_offboard::ControllerConfig;
 using landing_offboard::LandingController;
@@ -75,7 +82,8 @@ class LandingOffboardNode : public rclcpp::Node {
     sub_status_ = create_subscription<px4_msgs::msg::VehicleStatus>(
         "/fmu/out/vehicle_status_v1", sensor_qos, [this](px4_msgs::msg::VehicleStatus::ConstSharedPtr m) {
           ctrl_.onVehicleStatus(m->arming_state == px4_msgs::msg::VehicleStatus::ARMING_STATE_ARMED,
-                                m->nav_state == px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_OFFBOARD);
+                                m->nav_state == px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_OFFBOARD,
+                                m->nav_state == px4_msgs::msg::VehicleStatus::NAVIGATION_STATE_AUTO_LOITER);
           nav_state_ = m->nav_state;
         });
     sub_lpos_ = create_subscription<px4_msgs::msg::VehicleLocalPosition>(
@@ -97,6 +105,13 @@ class LandingOffboardNode : public rclcpp::Node {
           lp.delta_z = m->delta_z;
           lp.delta_heading = m->delta_heading;
           lp.heading = m->heading;
+          lp.xy_global = m->xy_global;
+          lp.z_global = m->z_global;
+          lp.dead_reckoning = m->dead_reckoning;
+          lp.ref_lat_deg = m->ref_lat;
+          lp.ref_lon_deg = m->ref_lon;
+          lp.ref_alt_m = m->ref_alt;
+          lp.eph_m = m->eph;
           ctrl_.onLocalPosition(nowS(), lp);
         });
     sub_att_ = create_subscription<px4_msgs::msg::VehicleAttitude>(
@@ -113,6 +128,12 @@ class LandingOffboardNode : public rclcpp::Node {
     pub_state_ = create_publisher<std_msgs::msg::String>("/landing/state", rclcpp::QoS(1).reliable().transient_local());
     pub_rel_ = create_publisher<geometry_msgs::msg::Vector3Stamped>("/landing/pad_rel", 10);
     publishState(ctrl_.state());
+    pub_approach_ =
+        create_publisher<std_msgs::msg::String>("/landing/approach_state", rclcpp::QoS(1).reliable().transient_local());
+    publishApproach(landing_core::toString(ctrl_.approachState()));
+    srv_approach_ = create_service<std_srvs::srv::Trigger>(
+        "/landing/start_approach", [this](std_srvs::srv::Trigger::Request::ConstSharedPtr,
+                                          std_srvs::srv::Trigger::Response::SharedPtr r) { onStartApproach(*r); });
 
     double hz = 50.0;
     param("control_rate_hz", hz);
@@ -129,6 +150,10 @@ class LandingOffboardNode : public rclcpp::Node {
                 c.fsm.homing_floor_m, c.fsm.commit_height_m, c.fsm.descent_fresh_s, c.sensor_latency_s,
                 c.mount.t_BS.x(), c.mount.t_BS.y(), c.mount.t_BS.z(), c.bearing_id, c.bearing_min_interval_s,
                 c.pad_below_home_m, c.pad_altitude_from_home ? "home" : "the EKF origin");
+    RCLCPP_INFO(get_logger(), "GPS approach: pad at %.8f, %.8f%s; %.1f m above it at %.1f m/s, up to %.0f m away",
+                c.approach.pad_lat_deg, c.approach.pad_lon_deg,
+                c.approach.pad_lat_deg == 0.0 && c.approach.pad_lon_deg == 0.0 ? " (not set: no approach)" : "",
+                c.approach.approach_height_m, c.approach.approach_speed_m_s, c.approach.approach_max_distance_m);
   }
 
  private:
@@ -209,6 +234,24 @@ class LandingOffboardNode : public rclcpp::Node {
     num("track_descent_vrel_max_m_s", c.fsm.track_descent_vrel_max_m_s);
     num("commit_abort_exy_m", c.fsm.commit_abort_exy_m);
     num("commit_abort_min_h_m", c.fsm.commit_abort_min_h_m);
+    // ApproachConfig (docs/superpowers/specs/2026-12-23-gps-approach-design.md)
+    num("pad_lat_deg", c.approach.pad_lat_deg);
+    num("pad_lon_deg", c.approach.pad_lon_deg);
+    num("approach_height_m", c.approach.approach_height_m);
+    num("approach_speed_m_s", c.approach.approach_speed_m_s);
+    num("approach_max_distance_m", c.approach.approach_max_distance_m);
+    num("approach_min_height_m", c.approach.approach_min_height_m);
+    num("approach_eph_max_m", c.approach.approach_eph_max_m);
+    num("arrival_radius_m", c.approach.arrival_radius_m);
+    num("arrival_height_tol_m", c.approach.arrival_height_tol_m);
+    num("arrival_speed_m_s", c.approach.arrival_speed_m_s);
+    num("arrival_hold_s", c.approach.arrival_hold_s);
+    num("progress_min_m", c.approach.progress_min_m);
+    num("progress_timeout_s", c.approach.progress_timeout_s);
+    num("approach_timeout_s", c.approach.approach_timeout_s);
+    num("handover_timeout_s", c.approach.handover_timeout_s);
+    param("approach_auto_offboard", c.approach.approach_auto_offboard);
+    num("px4_stale_s", c.px4_stale_s);
     // Wrapper
     vec3("mount_t_BS", c.mount.t_BS);
     num("sensor_latency_s", c.sensor_latency_s);
@@ -223,6 +266,33 @@ class LandingOffboardNode : public rclcpp::Node {
     num("command_repeat_s", c.command_repeat_s);
     num("clock_back_tolerance_s", c.clock_back_tolerance_s);
     return c;
+  }
+
+  void onStartApproach(std_srvs::srv::Trigger::Response& r) {
+    const std::string refused = ctrl_.startApproach(nowS());
+    r.success = refused.empty();
+    r.message = refused.empty() ? "started; follow /landing/approach_state" : refused;
+    RCLCPP_INFO(get_logger(), "start_approach: %s", refused.empty() ? "started" : ("refused: " + refused).c_str());
+    // While an approach is running, its state stays on the topic.
+    if (!refused.empty() && ctrl_.approachState() == ApproachState::OFF) publishApproach("OFF: refused: " + refused);
+  }
+
+  void sendApproachCommand(const ApproachCommand& a) {
+    switch (a.kind) {
+      case ApproachCommand::Kind::FlyTo:
+        pub_cmd_->publish(landing_offboard::makeFlyTo(a.lat_deg, a.lon_deg, a.alt_amsl_m, a.speed_m_s));
+        RCLCPP_INFO(get_logger(), "approach command: FlyTo %.8f, %.8f, %.1f m above sea level, %.1f m/s", a.lat_deg,
+                    a.lon_deg, a.alt_amsl_m, a.speed_m_s);
+        break;
+      case ApproachCommand::Kind::Stop:
+        pub_cmd_->publish(landing_offboard::makeStop());
+        RCLCPP_INFO(get_logger(), "approach command: Stop");
+        break;
+      case ApproachCommand::Kind::RequestOffboard:
+        pub_cmd_->publish(landing_offboard::makeRequestOffboard());
+        RCLCPP_INFO(get_logger(), "approach command: SET_MODE OFFBOARD");
+        break;
+    }
   }
 
   void onTick() {
@@ -246,6 +316,13 @@ class LandingOffboardNode : public rclcpp::Node {
       pub_cmd_->publish(hold ? landing_offboard::makeSetModeHold() : landing_offboard::makeDisarm());
       RCLCPP_INFO(get_logger(), "vehicle_command: %s", hold ? "SET_MODE AUTO_LOITER (PX4 Hold)" : "DISARM");
     }
+    if (o.approach_command) sendApproachCommand(*o.approach_command);
+    if (o.approach_changed) {
+      std::string text = landing_core::toString(o.approach_state);
+      if (!o.approach_reason.empty()) text += ": " + o.approach_reason;
+      publishApproach(text);
+      RCLCPP_INFO(get_logger(), "approach -> %s  (nav_state %u)", text.c_str(), nav_state_);
+    }
     geometry_msgs::msg::Vector3Stamped rel;
     rel.header.stamp = now();
     rel.header.frame_id = "ned_pad_minus_body";
@@ -260,6 +337,12 @@ class LandingOffboardNode : public rclcpp::Node {
     std_msgs::msg::String m;
     m.data = landing_core::toString(s);
     pub_state_->publish(m);
+  }
+
+  void publishApproach(const std::string& text) {
+    std_msgs::msg::String m;
+    m.data = text;
+    pub_approach_->publish(m);
   }
 
   void logStats() {
@@ -283,8 +366,9 @@ class LandingOffboardNode : public rclcpp::Node {
   rclcpp::Publisher<px4_msgs::msg::OffboardControlMode>::SharedPtr pub_mode_;
   rclcpp::Publisher<px4_msgs::msg::TrajectorySetpoint>::SharedPtr pub_sp_;
   rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr pub_cmd_;
-  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_state_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_state_, pub_approach_;
   rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr pub_rel_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr srv_approach_;
   rclcpp::TimerBase::SharedPtr timer_, stats_timer_;
 };
 

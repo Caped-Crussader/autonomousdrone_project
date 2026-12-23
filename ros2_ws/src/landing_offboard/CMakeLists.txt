@@ -14,6 +14,7 @@ find_package(landing_core REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(px4_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(falcon_interfaces REQUIRED)
 
@@ -30,7 +31,7 @@ ament_target_dependencies(px4_io PUBLIC px4_msgs)
 
 add_executable(landing_offboard_node src/landing_offboard_node.cpp)
 target_link_libraries(landing_offboard_node landing_controller px4_io)
-ament_target_dependencies(landing_offboard_node rclcpp px4_msgs std_msgs geometry_msgs falcon_interfaces)
+ament_target_dependencies(landing_offboard_node rclcpp px4_msgs std_msgs std_srvs geometry_msgs falcon_interfaces)
 install(TARGETS landing_offboard_node DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)

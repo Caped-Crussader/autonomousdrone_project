@@ -19,6 +19,7 @@
   <depend>rclcpp</depend>
   <depend>px4_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>geometry_msgs</depend>
   <depend>falcon_interfaces</depend>
 

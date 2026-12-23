@@ -1501,3 +1501,10 @@ The existing tests are unchanged: both test files only gained lines.
    that is accepted and lost within 20 ms (the pilot takes over) would never have shown up on the topic. Extra test:
    `AnApproachThatEndsAtOnceIsStillReported`. *Cost if wrong:* one more message.
 2. **After a clock reset the reason is "the clock was reset".** The plan only asks for the change to be reported. *Cost:* none.
+
+### Task 4: the service, the state topic and the parameters
+
+`/landing/start_approach`, `/landing/approach_state`, and 17 parameters in `landing.yaml` (the pad's position stays at
+0, 0 there, so every start is refused until somebody sets it). The new part `approach` of `test_sim_launch.py` failed
+before the change ("no such service") and passes now. All packages: 303 tests, 0 failures. No deviations from the plan;
+the test also checks that the topic says `OFF` from the start.

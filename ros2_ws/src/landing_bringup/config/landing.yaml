@@ -63,6 +63,36 @@ landing_offboard_node:
     commit_abort_exy_m: 0.10
     commit_abort_min_h_m: 0.15
 
+    # ---- GPS approach (docs/superpowers/specs/2026-12-23-gps-approach-design.md) -------------
+    # Only after `ros2 service call /landing/start_approach std_srvs/srv/Trigger`: PX4 flies to
+    # approach_height_m above the pad in Hold, then the node requests Offboard.
+    #
+    # The pad's position. 0, 0 = not set: every start is refused. To measure it, stand the drone on
+    # the pad, wait for a good GPS fix, and read latitude and longitude from QGC with at least 6
+    # decimals, on the same day and with the same GPS receiver. Set pad_below_home_m, too.
+    # LEAVE THEM AT 0 IN THIS FILE and use a copy with params_file:=, so that no drone is ever sent
+    # to an old position.
+    pad_lat_deg: 0.0
+    pad_lon_deg: 0.0
+    approach_height_m: 10.0          # above the pad; less if the outdoor range of 1668 is below 12 m
+    approach_speed_m_s: 3.0          # sideways limit (PX4's own default is 5)
+    # Checks before the start
+    approach_max_distance_m: 100.0   # a pad further away is taken for a typing error
+    approach_min_height_m: 5.0       # above the pad: PX4 climbs and moves sideways at the same time
+    approach_eph_max_m: 3.0          # PX4's own estimate of its position error; also checked on the way
+    # Arrived: all three limits, for arrival_hold_s without a break
+    arrival_radius_m: 1.0
+    arrival_height_tol_m: 1.0
+    arrival_speed_m_s: 0.5
+    arrival_hold_s: 1.0
+    # Giving up
+    progress_min_m: 1.0              # the drone must come this much closer ...
+    progress_timeout_s: 5.0          # ... within this time
+    approach_timeout_s: 90.0         # 100 m at 3 m/s take about 35 s
+    handover_timeout_s: 5.0          # how long to keep requesting Offboard
+    px4_stale_s: 1.5                 # older PX4 data count as missing (PX4 sends its status every 0.5 s)
+    approach_auto_offboard: true     # false: stay in Hold above the pad (first field flights)
+
     # ---- wrapper (landing_offboard) ---------------------------------------------------------
     control_rate_hz: 50.0
     mount_t_BS: [0.0, 0.0, 0.127]    # sim lever arm; measure on the airframe for hardware

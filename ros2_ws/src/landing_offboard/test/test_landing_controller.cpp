@@ -714,3 +714,148 @@ TEST(Controller, Px4HoldIsRequestedAgainUntilPx4LeavesOffboard) {
   c.onVehicleStatus(true, false);
   for (int i = 161; i <= 220; ++i) EXPECT_FALSE(c.tick(0.02 * i).vehicle_command.has_value());
 }
+
+// ---------------------------------------------------------------- GPS approach
+namespace {
+using landing_core::ApproachCommand;
+using landing_core::ApproachState;
+
+ControllerConfig approachCfg() {
+  ControllerConfig k = cfg();                // pad top at local z = 0
+  k.approach.pad_lat_deg = 15.42788378;      // 60 m north, 20 m east of the origin
+  k.approach.pad_lon_deg = 73.98171869;
+  return k;
+}
+
+LocalPosition globalAt(const Vector3d& p, const Vector3d& v = Vector3d::Zero()) {
+  LocalPosition lp = lpAt(p, v);
+  lp.xy_global = lp.z_global = true;
+  lp.ref_lat_deg = 15.42734419;
+  lp.ref_lon_deg = 73.9815321;
+  lp.ref_alt_m = 121.0;
+  lp.eph_m = 0.8;
+  return lp;
+}
+
+// 50 Hz over (t0, t1]: attitude, position, PX4 status (Hold) and tick. Returns the ticks.
+std::vector<TickOutput> hold(LandingController& c, double t0, double t1, const Vector3d& p, bool position = true,
+                             bool status = true) {
+  std::vector<TickOutput> outs;
+  for (int k = 1; t0 + 0.02 * k <= t1 + 1e-9; ++k) {
+    const double t = t0 + 0.02 * k;
+    c.onAttitude(t, yawQ(0.0));
+    if (position) c.onLocalPosition(t, globalAt(p));
+    if (status) c.onVehicleStatus(true, false, true);
+    outs.push_back(c.tick(t));
+  }
+  return outs;
+}
+
+int commands(const std::vector<TickOutput>& outs) {
+  int n = 0;
+  for (const auto& o : outs) n += o.approach_command.has_value();
+  return n;
+}
+const Vector3d kStart(0, 0, -10), kAbovePad(60, 20, -10);
+}  // namespace
+
+TEST(Controller, WithoutAStartCommandTheApproachSendsNothing) {
+  LandingController c(approachCfg());
+  for (const auto& o : hold(c, 0.0, 5.0, kStart)) {
+    EXPECT_FALSE(o.approach_command || o.vehicle_command);
+    EXPECT_EQ(o.approach_state, ApproachState::OFF);
+    EXPECT_FALSE(o.approach_changed);
+  }
+}
+
+TEST(Controller, ApproachAltitudeUsesThePadAltitudeOfTheHomingStage) {
+  // Home is latched at local z 0.8. A height reset of -1.5 m in flight moves it to -0.7, so the pad top
+  // (0.5 m below the body at rest) is at -0.2: fly to 121 + 0.2 + 10 = 131.2 m above sea level.
+  ControllerConfig k = approachCfg();
+  k.pad_altitude_from_home = true;
+  k.pad_below_home_m = 0.5;
+  LandingController c(k);
+  c.onLandDetected(true);
+  c.onLocalPosition(0.0, globalAt(Vector3d(0, 0, 0.8)));
+  c.onVehicleStatus(true, false, true);
+  c.onLandDetected(false);
+  hold(c, 0.0, 1.0, Vector3d(0, 0, -9.2));
+  LocalPosition lp = globalAt(Vector3d(0, 0, -10.7));
+  lp.z_reset_counter = 1;
+  lp.delta_z = -1.5;
+  c.onLocalPosition(1.02, lp);
+  ASSERT_EQ(c.startApproach(1.02), "");
+  const TickOutput o = c.tick(1.02);
+  ASSERT_TRUE(o.approach_command);
+  EXPECT_EQ(o.approach_command->kind, ApproachCommand::Kind::FlyTo);
+  EXPECT_NEAR(o.approach_command->alt_amsl_m, 131.2, 1e-9);
+  EXPECT_TRUE(o.approach_changed);
+  EXPECT_EQ(o.approach_state, ApproachState::FLY_TO_PAD);
+}
+
+TEST(Controller, ApproachHandsOverToTheLandingFsm) {
+  LandingController c(approachCfg());
+  hold(c, 0.0, 0.5, kStart);
+  ASSERT_EQ(c.startApproach(0.5), "");
+  EXPECT_EQ(commands(hold(c, 0.5, 1.0, kStart)), 1);
+  const auto outs = hold(c, 1.0, 2.1, kAbovePad);
+  ASSERT_TRUE(outs.back().approach_state == ApproachState::HANDOVER);
+  EXPECT_EQ(outs.back().state, State::IDLE);
+  c.onVehicleStatus(true, true, false);  // PX4 accepted Offboard
+  const TickOutput o = c.tick(2.12);
+  EXPECT_EQ(o.approach_state, ApproachState::OFF);
+  EXPECT_EQ(o.state, State::SEARCH);
+  EXPECT_FALSE(o.approach_command);
+}
+
+TEST(Controller, StalePx4StatusEndsTheApproachSilently) {
+  // The last status said Hold, then the link dropped. The pilot may be flying by now.
+  LandingController c(approachCfg());
+  hold(c, 0.0, 0.5, kStart);
+  ASSERT_EQ(c.startApproach(0.5), "");
+  hold(c, 0.5, 1.0, kStart);
+  const auto outs = hold(c, 1.0, 20.0, kStart, true, false);
+  EXPECT_EQ(commands(outs), 0);
+  EXPECT_EQ(outs.back().approach_state, ApproachState::OFF);
+  EXPECT_NE(c.startApproach(20.0).find("not in Hold"), std::string::npos);
+}
+
+TEST(Controller, StalePositionStopsTheApproach) {
+  LandingController c(approachCfg());
+  hold(c, 0.0, 0.5, kStart);
+  ASSERT_EQ(c.startApproach(0.5), "");
+  hold(c, 0.5, 1.0, kStart);
+  const auto outs = hold(c, 1.0, 4.0, kStart, false, true);
+  ASSERT_EQ(commands(outs), 1);
+  for (const auto& o : outs) {
+    if (o.approach_command) {
+      EXPECT_EQ(o.approach_command->kind, ApproachCommand::Kind::Stop);
+    }
+  }
+  EXPECT_EQ(outs.back().approach_state, ApproachState::OFF);
+}
+
+TEST(Controller, ClockResetEndsTheApproachAndSaysSo) {
+  LandingController c(approachCfg());
+  hold(c, 100.0, 100.5, kStart);
+  ASSERT_EQ(c.startApproach(100.5), "");
+  hold(c, 100.5, 101.0, kStart);
+  const auto outs = hold(c, 5.0, 6.0, kStart);  // the sim world was restarted
+  EXPECT_EQ(commands(outs), 0);
+  EXPECT_EQ(outs.front().approach_state, ApproachState::OFF);
+  EXPECT_TRUE(outs.front().approach_changed);
+  EXPECT_NE(outs.front().approach_reason.find("clock"), std::string::npos);
+}
+
+TEST(Controller, AnApproachThatEndsAtOnceIsStillReported) {
+  // Accepted, and the pilot takes over before the next tick. The operator must hear that nothing flies.
+  LandingController c(approachCfg());
+  hold(c, 0.0, 0.5, kStart);
+  ASSERT_EQ(c.startApproach(0.5), "");
+  c.onVehicleStatus(true, false, false);
+  const TickOutput o = c.tick(0.52);
+  EXPECT_FALSE(o.approach_command);
+  EXPECT_EQ(o.approach_state, ApproachState::OFF);
+  EXPECT_TRUE(o.approach_changed);
+  EXPECT_NE(o.approach_reason.find("not in Hold"), std::string::npos);
+}

@@ -28,5 +28,14 @@ px4_msgs::msg::TrajectorySetpoint makeVelocitySetpoint(const Eigen::Vector3d& v_
 px4_msgs::msg::VehicleCommand makeSetModeHold();
 // VEHICLE_CMD_COMPONENT_ARM_DISARM (400): param1 = 0 (disarm, not forced).
 px4_msgs::msg::VehicleCommand makeDisarm();
+// The next three are for the GPS approach. Send them only while PX4 is in Hold: each changes the mode.
+// VEHICLE_CMD_DO_REPOSITION (192): fly to this point and stay there, in Hold. The altitude is above
+// sea level. PX4 also acknowledges a target outside its geofence, and then does not fly there.
+px4_msgs::msg::VehicleCommand makeFlyTo(double lat_deg, double lon_deg, double alt_amsl_m, double speed_m_s);
+// The same command with every value NaN: stop here. (makeSetModeHold() would not stop it: PX4 is
+// already in Hold.)
+px4_msgs::msg::VehicleCommand makeStop();
+// VEHICLE_CMD_DO_SET_MODE (176): param1 = 1 (custom mode), param2 = 6 (OFFBOARD).
+px4_msgs::msg::VehicleCommand makeRequestOffboard();
 
 }  // namespace landing_offboard

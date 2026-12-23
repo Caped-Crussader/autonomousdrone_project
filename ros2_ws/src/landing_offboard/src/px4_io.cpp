@@ -68,4 +68,28 @@ px4_msgs::msg::VehicleCommand makeDisarm() {
   return c;
 }
 
+px4_msgs::msg::VehicleCommand makeStop() {
+  auto c = command(px4_msgs::msg::VehicleCommand::VEHICLE_CMD_DO_REPOSITION);  // 192
+  c.param1 = c.param3 = c.param4 = c.param7 = kNaN;
+  c.param5 = c.param6 = std::numeric_limits<double>::quiet_NaN();
+  c.param2 = 1.0f;  // "switch to Hold": PX4 refuses the command without it
+  return c;
+}
+
+px4_msgs::msg::VehicleCommand makeFlyTo(double lat_deg, double lon_deg, double alt_amsl_m, double speed_m_s) {
+  auto c = makeStop();
+  c.param1 = static_cast<float>(speed_m_s);
+  c.param5 = lat_deg;
+  c.param6 = lon_deg;
+  c.param7 = static_cast<float>(alt_amsl_m);
+  return c;
+}
+
+px4_msgs::msg::VehicleCommand makeRequestOffboard() {
+  auto c = command(px4_msgs::msg::VehicleCommand::VEHICLE_CMD_DO_SET_MODE);  // 176
+  c.param1 = 1.0f;  // custom mode
+  c.param2 = 6.0f;  // OFFBOARD
+  return c;
+}
+
 }  // namespace landing_offboard

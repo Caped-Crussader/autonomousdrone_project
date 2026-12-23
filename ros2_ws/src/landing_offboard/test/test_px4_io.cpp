@@ -92,3 +92,35 @@ TEST(Px4Io, DisarmParams) {
   EXPECT_FLOAT_EQ(c.param2, 0.0f);  // not forced (21196 would force-disarm in flight)
   expectCommandIds(c);
 }
+
+TEST(Px4Io, FlyToParams) {
+  const auto c = makeFlyTo(15.42788378, 73.98171869, 130.9, 3.0);
+  EXPECT_EQ(c.command, 192u);
+  EXPECT_FLOAT_EQ(c.param1, 3.0f);
+  EXPECT_FLOAT_EQ(c.param2, 1.0f);  // without it PX4 answers "unsupported"
+  EXPECT_TRUE(std::isnan(c.param3) && std::isnan(c.param4));
+  EXPECT_DOUBLE_EQ(c.param5, 15.42788378);  // double: a float could be 0.4 m off
+  EXPECT_DOUBLE_EQ(c.param6, 73.98171869);
+  EXPECT_FLOAT_EQ(c.param7, 130.9f);
+  EXPECT_EQ(c.timestamp, 0u);
+  expectCommandIds(c);
+}
+
+TEST(Px4Io, StopParams) {
+  const auto c = makeStop();
+  EXPECT_EQ(c.command, 192u);
+  EXPECT_FLOAT_EQ(c.param2, 1.0f);
+  for (const double p : {double(c.param1), double(c.param3), double(c.param4), c.param5, c.param6, double(c.param7)})
+    EXPECT_TRUE(std::isnan(p));  // all NaN = "pause here"; a 0 would be a place in the Gulf of Guinea
+  EXPECT_EQ(c.timestamp, 0u);
+  expectCommandIds(c);
+}
+
+TEST(Px4Io, RequestOffboardParams) {
+  const auto c = makeRequestOffboard();
+  EXPECT_EQ(c.command, 176u);
+  EXPECT_FLOAT_EQ(c.param1, 1.0f);
+  EXPECT_FLOAT_EQ(c.param2, 6.0f);
+  EXPECT_EQ(c.timestamp, 0u);
+  expectCommandIds(c);
+}

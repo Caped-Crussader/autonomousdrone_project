@@ -6,15 +6,25 @@
 
 namespace landing_offboard {
 
+using landing_core::ApproachState;
 using landing_core::Command;
 using landing_core::State;
 using landing_core::Verdict;
+
+namespace {
+landing_core::ApproachConfig approachConfig(const ControllerConfig& c) {
+  landing_core::ApproachConfig a = c.approach;
+  a.command_repeat_s = c.command_repeat_s;
+  return a;
+}
+}  // namespace
 
 LandingController::LandingController(ControllerConfig c)
     : c_(std::move(c)),
       gate_(c_.gate),
       est_(c_.estimator),
       fsm_(c_.fsm),
+      approach_(approachConfig(c_)),
       att_(c_.buffer_span_s),
       pos_(c_.buffer_span_s),
       vel_(c_.buffer_span_s),
@@ -23,7 +33,7 @@ LandingController::LandingController(ControllerConfig c)
 void LandingController::checkClock(double now) {
   if (t_last_call_ && now < *t_last_call_ - c_.clock_back_tolerance_s) {
     // Start over, but keep PX4's last known mode (it is re-sent within 0.2 s anyway), the
-    // statistics, and the state last reported, so that leaving it is still announced.
+    // statistics, and the states last reported, so that leaving them is still announced.
     LandingController fresh(c_);
     fresh.armed_ = armed_;
     fresh.offboard_ = offboard_;
@@ -31,6 +41,7 @@ void LandingController::checkClock(double now) {
     fresh.stats_ = stats_;
     ++fresh.stats_.clock_resets;
     fresh.state_reported_ = state_reported_;
+    fresh.approach_reported_ = approach_reported_;
     *this = fresh;
   }
   t_last_call_ = t_last_call_ ? std::max(*t_last_call_, now) : now;
@@ -74,6 +85,7 @@ void LandingController::onLocalPosition(double t, const LocalPosition& lp) {
     disp_.push(t, disp_sum_);
   }
   lp_last_ = lp;
+  t_lpos_ = t;
 }
 
 std::optional<Eigen::Vector3d> LandingController::displacementAt(double t) const {
@@ -98,7 +110,7 @@ std::optional<double> LandingController::padAltitude() const {
   return std::nullopt;
 }
 
-void LandingController::onVehicleStatus(bool armed, bool offboard_active) {
+void LandingController::onVehicleStatus(bool armed, bool offboard_active, bool hold_active) {
   if (armed && !armed_) {  // a new flight: PX4 sets home here, and the height datum may have drifted
     pad_z_N_.reset();
     R_NM_.reset();
@@ -107,6 +119,8 @@ void LandingController::onVehicleStatus(bool armed, bool offboard_active) {
   }
   armed_ = armed;
   offboard_ = offboard_active;
+  hold_ = hold_active;
+  t_status_ = t_last_call_;  // at most one tick (20 ms) ago
 }
 
 void LandingController::onLandDetected(bool landed) { landed_ = landed; }
@@ -206,6 +220,48 @@ bool LandingController::bearingFresh(double now) const {
   return t_bearing_accepted_ && now - *t_bearing_accepted_ <= c_.bearing_fresh_s;
 }
 
+landing_core::ApproachInputs LandingController::approachInputs(double now) const {
+  auto recent = [&](const std::optional<double>& t) { return t && now - *t <= c_.px4_stale_s; };
+  landing_core::ApproachInputs in;
+  in.t = now;
+  in.armed = armed_;
+  in.landed = landed_;
+  in.hold_active = hold_ && recent(t_status_);
+  in.offboard_active = offboard_;
+  in.pad_z_N = padAltitude();
+  if (lp_last_) {
+    const LocalPosition& lp = *lp_last_;
+    in.position_ok = lp.xy_valid && lp.z_valid && lp.v_xy_valid && lp.xy_global && lp.z_global &&
+                     !lp.dead_reckoning && recent(t_lpos_);
+    in.eph_m = lp.eph_m;
+    in.ref_lat_deg = lp.ref_lat_deg;
+    in.ref_lon_deg = lp.ref_lon_deg;
+    in.ref_alt_m = lp.ref_alt_m;
+    in.p_N = lp.p_N;
+    in.v_N = lp.v_N;
+  }
+  return in;
+}
+
+std::string LandingController::startApproach(double now) {
+  checkClock(now);
+  const std::string refused = approach_.start(approachInputs(now));
+  if (refused.empty()) approach_started_ = true;
+  return refused;
+}
+
+void LandingController::tickApproach(double now, TickOutput& out) {
+  out.approach_command = approach_.step(approachInputs(now));
+  out.approach_state = approach_.state();
+  // An approach that was started and ended between two reports is news, too.
+  out.approach_changed = out.approach_state != approach_reported_ || approach_started_;
+  approach_reported_ = out.approach_state;
+  approach_started_ = false;
+  out.approach_reason = approach_.reason();
+  if (out.approach_changed && out.approach_state == ApproachState::OFF && out.approach_reason.empty())
+    out.approach_reason = "the clock was reset";  // checkClock() started over
+}
+
 TickOutput LandingController::tick(double now) {
   checkClock(now);
   TickOutput out;
@@ -299,6 +355,7 @@ TickOutput LandingController::tick(double now) {
     t_last_vehicle_cmd_ = now;
     last_vehicle_cmd_ = wanted;
   }
+  tickApproach(now, out);
   return out;
 }
 

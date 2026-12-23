@@ -39,16 +39,22 @@
 //   an old position. Once engaged they are latched, and moved along with any EKF reset; the
 //   hold position is re-latched when velocity control ends (zero velocity until PX4 has a
 //   valid position for that).
+// GPS approach (landing_core/approach.hpp): only after startApproach(). It works while PX4 is in
+//   Hold, i.e. while the FSM is IDLE, and ends when PX4 is in Offboard, where the FSM starts. It
+//   uses PX4's status and position only while they are younger than px4_stale_s; the landing
+//   itself does not look at that limit.
 // PX4 commands: Hold is requested again every command_repeat_s until PX4 has left Offboard,
 //   Disarm until it has disarmed: /fmu/in is best effort, so a single command can get lost.
 #pragma once
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#include "landing_core/approach.hpp"
 #include "landing_core/estimator.hpp"
 #include "landing_core/fsm.hpp"
 #include "landing_core/frames.hpp"
@@ -62,6 +68,7 @@ struct ControllerConfig {
   landing_core::GateConfig gate;
   landing_core::EstimatorConfig estimator;
   landing_core::FsmConfig fsm;
+  landing_core::ApproachConfig approach;  // its command_repeat_s is overwritten with the one below
   landing_core::MountConfig mount{landing_core::vendorR_BS(), Eigen::Vector3d(0, 0, 0.127)};
   double sensor_latency_s = 0.003;  // subtracted from sensor stamps (process.md §7)
   uint32_t bearing_id = 1668;
@@ -74,6 +81,7 @@ struct ControllerConfig {
   bool pad_altitude_from_home = true;
   double pad_below_home_m = 0.0;
   double command_repeat_s = 0.5;         // repeated PX4 commands: at most this often
+  double px4_stale_s = 1.5;              // approach only: older PX4 status or position counts as missing
   double clock_back_tolerance_s = 0.1;
   double buffer_span_s = 2.0;
 };
@@ -88,6 +96,9 @@ struct LocalPosition {
   Eigen::Vector2d delta_xy = Eigen::Vector2d::Zero();
   double delta_z = 0.0, delta_heading = 0.0;
   double heading = 0.0;  // rad, NED yaw
+  // Where the local origin is on the globe, and how good that is (approach only).
+  bool xy_global = false, z_global = false, dead_reckoning = false;
+  double ref_lat_deg = 0.0, ref_lon_deg = 0.0, ref_alt_m = 0.0, eph_m = 0.0;
 };
 
 struct TickOutput {
@@ -102,6 +113,10 @@ struct TickOutput {
   std::optional<landing_core::Command::Kind> vehicle_command;  // SetModeHold / Disarm: send now
   bool r_valid = false;
   Eigen::Vector3d r_N = Eigen::Vector3d::Zero();  // pad minus drone, as given to the FSM
+  std::optional<landing_core::ApproachCommand> approach_command;  // send now
+  landing_core::ApproachState approach_state = landing_core::ApproachState::OFF;
+  bool approach_changed = false;
+  std::string approach_reason;    // why it ended; "" while it runs
 };
 
 struct ControllerStats {
@@ -117,21 +132,25 @@ class LandingController {
 
   void onAttitude(double t, const Eigen::Quaterniond& q_NB);
   void onLocalPosition(double t, const LocalPosition& lp);
-  void onVehicleStatus(bool armed, bool offboard_active);
+  void onVehicleStatus(bool armed, bool offboard_active, bool hold_active = false);
   void onLandDetected(bool landed);
   void onPose(double now, const landing_core::PoseSample& s);      // s.t = message stamp
   void onBearing(double now, const landing_core::BearingSample& b);  // ids other than bearing_id ignored
+  std::string startApproach(double now);  // "" = started, else the reason for refusing
   TickOutput tick(double now);
 
   const landing_core::PadEstimator& estimator() const { return est_; }
   const landing_core::MeasurementGate& gate() const { return gate_; }
   landing_core::State state() const { return fsm_.state(); }
+  landing_core::ApproachState approachState() const { return approach_.state(); }
   const ControllerStats& stats() const { return stats_; }
   const ControllerConfig& config() const { return c_; }
 
  private:
   void checkClock(double now);
   bool bearingFresh(double now) const;
+  landing_core::ApproachInputs approachInputs(double now) const;
+  void tickApproach(double now, TickOutput& out);
   std::optional<double> padAltitude() const;  // NED z of the pad top; nullopt if unknown
   // Drone displacement (NED) since the first PX4 velocity, at time t; uses the newest velocity
   // beyond the newest sample. nullopt without data or before the buffered span.
@@ -144,6 +163,7 @@ class LandingController {
   landing_core::MeasurementGate gate_;
   landing_core::PadEstimator est_;
   landing_core::LandingFsm fsm_;
+  landing_core::ApproachManager approach_;
   landing_core::TimeBuffer<Eigen::Quaterniond> att_;
   landing_core::TimeBuffer<Eigen::Vector3d> pos_, vel_;
   landing_core::TimeBuffer<Eigen::Vector3d> disp_;  // integral of vel_ (trapezoid)
@@ -151,7 +171,8 @@ class LandingController {
   Eigen::Vector3d disp_est_ = Eigen::Vector3d::Zero();  // displacement at est_.time()
   std::optional<LocalPosition> lp_last_;
   std::optional<double> t_last_call_;
-  bool armed_ = false, offboard_ = false, landed_ = false;
+  std::optional<double> t_lpos_, t_status_;  // when lp_last_ and the PX4 status arrived
+  bool armed_ = false, offboard_ = false, hold_ = false, landed_ = false;
   std::optional<double> home_z_N_;          // local z when PX4 armed on the ground
   std::optional<double> pad_z_N_;           // from 6DOF, this flight
   std::optional<Eigen::Matrix3d> R_NM_;     // pad orientation, from 6DOF, this flight
@@ -166,6 +187,8 @@ class LandingController {
   std::optional<double> t_last_vehicle_cmd_;
   std::optional<landing_core::Command::Kind> last_vehicle_cmd_;
   landing_core::State state_reported_ = landing_core::State::IDLE;
+  landing_core::ApproachState approach_reported_ = landing_core::ApproachState::OFF;
+  bool approach_started_ = false;           // since the last tick
   ControllerStats stats_;
 };
 

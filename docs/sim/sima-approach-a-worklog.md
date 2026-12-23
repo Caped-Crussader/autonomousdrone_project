@@ -1488,3 +1488,16 @@ Without the header the build failed as expected; with it, `landing_core` has 99 
    disarm, and a target sent then would wait for the next flight. One extra test, `DisarmingEndsItSilently`.
    *Cost if wrong:* none, a disarmed drone cannot approach anything.
 2. **An unknown pad altitude on the way stops the drone,** like bad GPS. *Cost:* none, it cannot normally happen in flight.
+
+### Task 3: `LandingController` and the PX4 messages
+
+`LandingController` feeds the `ApproachManager` and passes its commands on; `px4_io` builds the three new messages.
+The new tests did not compile before the change. After it: `landing_offboard` 47 tests, `landing_core` 99, 0 failures.
+The existing tests are unchanged: both test files only gained lines.
+
+**Rulings**
+
+1. **An approach that ends before the next tick is still reported.** With the plan's `approach_changed` alone, a start
+   that is accepted and lost within 20 ms (the pilot takes over) would never have shown up on the topic. Extra test:
+   `AnApproachThatEndsAtOnceIsStillReported`. *Cost if wrong:* one more message.
+2. **After a clock reset the reason is "the clock was reset".** The plan only asks for the change to be reported. *Cost:* none.

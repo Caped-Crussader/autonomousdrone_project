@@ -17,7 +17,7 @@
 CLAUDE.md
 /Research_Papers/
 .superpowers/
-/docs/
+docs/
 
 # ROS 2 workspace build outputs and sim run outputs
 ros2_ws/build/

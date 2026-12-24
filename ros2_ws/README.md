@@ -123,20 +123,20 @@ The steps below are for the **sim**. For the real drone, read [the note at the e
 4. **Watch, ready to take over.** `ros2 topic echo /landing/approach_state` shows how it goes, and so does
    terminal 3 (`approach -> …`):
 
-| `/landing/approach_state`             | Meaning                                                                                             |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `OFF`                                 | No approach has been started yet.                                                                   |
-| `OFF: refused: …`                     | It did not start, and says why. The answer to the service call says the same.                       |
-| `FLY_TO_PAD`                          | PX4 is flying to the pad.                                                                           |
-| `HANDOVER`                            | Above the pad. The node asks PX4 for Offboard.                                                      |
+| `/landing/approach_state`             | Meaning                                                                                                        |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `OFF`                                 | No approach has been started yet.                                                                              |
+| `OFF: refused: …`                    | It did not start, and says why. The answer to the service call says the same.                                  |
+| `FLY_TO_PAD`                          | PX4 is flying to the pad.                                                                                      |
+| `HANDOVER`                            | Above the pad. The node asks PX4 for Offboard.                                                                 |
 | `OFF: handed over to Offboard`        | **The drone is now landing.** From here on, follow `/landing/state`, or `state -> …` in terminal 3. |
-| `OFF: PX4 did not confirm our target` | A message from PX4 got lost. The drone hovers above the pad in Hold. Call the service again.        |
-| `OFF: …` with any other reason        | The approach has ended before the landing. The node sends nothing more.                             |
+| `OFF: PX4 did not confirm our target` | A message from PX4 got lost. The drone hovers above the pad in Hold. Call the service again.                   |
+| `OFF: …` with any other reason       | The approach has ended before the landing. The node sends nothing more.                                        |
 
 **To stop it on the way to the pad:**
 
-| Do this                                                  | The drone                                                         |
-| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| Do this                                                        | The drone                                                         |
+| -------------------------------------------------------------- | ----------------------------------------------------------------- |
 | Change to **Position** (needs an RC or virtual joystick) | You fly it.                                                       |
 | Press **Pause** in QGC                                   | Stops, stays in Hold and does not land.                           |
 | Change to **Return**                                     | Climbs to 30 m if it is not close to home, flies home, and lands. |
@@ -152,13 +152,13 @@ service again for a new approach.
 **Not yet.** `process.md` §10 first asks for 10 passed runs each of S1–S5c on the final code. After that, make a copy
 of `landing.yaml` for the field. The values in it are for the sim, so change at least these:
 
-| Parameter                    | Value for the field                                                                                                |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Parameter                        | Value for the field                                                                                               |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `pad_lat_deg`, `pad_lon_deg` | Measured on the same day, see the [design](../docs/superpowers/specs/2026-12-23-gps-approach-design.md), section 5 |
-| `pad_below_home_m`           | Measured, same section. If it is wrong, the drone flies too low or too high above the pad.                         |
-| `pad_altitude_from_home`     | `true`                                                                                                             |
-| `mount_t_BS`                 | Measured on the drone                                                                                              |
-| `approach_auto_offboard`     | `false` for the first flights: the drone then stays in Hold above the pad instead of landing                       |
+| `pad_below_home_m`             | Measured, same section. If it is wrong, the drone flies too low or too high above the pad.                        |
+| `pad_altitude_from_home`       | `true`                                                                                                          |
+| `mount_t_BS`                   | Measured on the drone                                                                                             |
+| `approach_auto_offboard`       | `false` for the first flights: the drone then stays in Hold above the pad instead of landing                    |
 
 ### Options
 
@@ -210,8 +210,8 @@ It starts and stops everything itself (Gazebo, PX4, the launch file, the recordi
 first. Leave the computer alone while it flies: a run in which PX4 missed sensor samples does not count and
 is flown again.
 
-| Scenario                 | What happens                                                | Passes if                                                                      |
-| ------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Scenario                   | What happens                                                | Passes if                                                                      |
+| -------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `s1_nominal`             | Normal landing, four headings                               | On the pad, less than 10 cm from the centre                                    |
 | `s2_envelope`            | Starts 12 m up and 9 m to the side                          | On the pad                                                                     |
 | `s3_faults`              | The sensor fails at 3.0, 1.0 and 0.4 m                      | Stops descending at once; lands on the pad or gives up cleanly                 |
@@ -262,11 +262,11 @@ note the result in `sim_runs/README.md`. Do each part in a new flight, set up as
 2. **Pause.** Scripts have tested it with the same command, but nobody has pressed the button.
 3. **Take-over with the sticks.** Before the take-off, switch on QGC's **virtual joystick**, as for S5b.
 
-| Part     | Do this                                                                 | Expected                                                                                                                                                                                          |
-| -------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Part     | Do this                                                                 | Expected                                                                                                                                                                                                |
+| -------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Geofence | Take off, hover, call the service                                       | The drone does not move. QGC: "Reposition is outside geofence". Terminal 3: `FlyTo`, again after 5 s, then `Stop` and `approach -> OFF: PX4 does not fly to the pad: is it outside the geofence?` |
-| Pause    | Take off, call the service, and press Pause in QGC on the way           | The drone stops after up to 4 m and stays in Hold. Terminal 3: `approach -> OFF: PX4 was given another target`, and no more commands.                                                             |
-| Sticks   | Take off, call the service, and push a stick far to one side on the way | PX4 changes to Position mode at once, and you fly. Terminal 3: `approach -> OFF: PX4 is not in Hold any more, or in a failsafe`, and no more commands.                                            |
+| Pause    | Take off, call the service, and press Pause in QGC on the way           | The drone stops after up to 4 m and stays in Hold. Terminal 3: `approach -> OFF: PX4 was given another target`, and no more commands.                                                                 |
+| Sticks   | Take off, call the service, and push a stick far to one side on the way | PX4 changes to Position mode at once, and you fly. Terminal 3: `approach -> OFF: PX4 is not in Hold any more, or in a failsafe`, and no more commands.                                                |
 
 ## Test
 

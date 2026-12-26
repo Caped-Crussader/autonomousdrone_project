@@ -11,7 +11,7 @@
     test_pilot.py, landing_monitor.py and summarize.py.
   </description>
   <maintainer email="noreply@example.com">autonomousdrone team</maintainer>
-  <license>Proprietary</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 

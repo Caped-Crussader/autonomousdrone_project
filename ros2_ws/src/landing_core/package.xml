@@ -8,7 +8,7 @@
     landing state machine and control law (process.md sections 5-8). Plain C++17 + Eigen.
   </description>
   <maintainer email="noreply@example.com">autonomousdrone team</maintainer>
-  <license>Proprietary</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>eigen3_cmake_module</buildtool_depend>

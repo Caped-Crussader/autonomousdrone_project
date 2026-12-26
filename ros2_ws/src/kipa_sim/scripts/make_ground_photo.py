@@ -5,8 +5,7 @@ Run it once per computer (needs PIL). It only reads the cache:
     python3 ros2_ws/src/kipa_sim/scripts/make_ground_photo.py [qgcMapCache.db]
 
 Writes models/gec_goa_ground/ground.jpg: SIDE_M x SIDE_M metres, north up, centred on the GEC Goa home.
-The imagery is Bing's, so the photo is git-ignored: do not commit it. If tiles are missing, download
-the area in QGC (Application Settings > Maps, a satellite or hybrid Bing map, zoom up to 19).
+If tiles are missing, download the area in QGC (Application Settings > Maps, a satellite or hybrid Bing map, zoom up to 19).
 """
 import io
 import math

@@ -9,7 +9,7 @@
     worlds (Task 8), and fake_kipa_node (Task 9).
   </description>
   <maintainer email="noreply@example.com">autonomousdrone team</maintainer>
-  <license>Proprietary</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>eigen3_cmake_module</buildtool_depend>

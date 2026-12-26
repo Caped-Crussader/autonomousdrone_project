@@ -8,7 +8,7 @@
     Published by kipa_sim/fake_kipa_node in simulation and by falcon_driver on hardware.
   </description>
   <maintainer email="noreply@example.com">autonomousdrone team</maintainer>
-  <license>Proprietary</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>rosidl_default_generators</buildtool_depend>

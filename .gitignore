@@ -18,6 +18,7 @@ CLAUDE.md
 /Research_Papers/
 .superpowers/
 docs/
+ros2_ws/src/kipa_sim/models/gec_goa_ground/ground.jpg
 
 # ROS 2 workspace build outputs and sim run outputs
 ros2_ws/build/
